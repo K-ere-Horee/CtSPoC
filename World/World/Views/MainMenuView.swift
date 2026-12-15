@@ -19,17 +19,20 @@ import SwiftUI
 /// tapped here. The controls this screen does own — "Forget Device" (device pairing) and "Reset
 /// Progress" (tier-unlock progression) — are both unrelated to the fishing session boundary.
 ///
-/// **Visual design (ADR-081).** Restyled from a plain black screen to a full-bleed background
-/// photo (`main_menu_bg`) and logo mark (`logo_cts`), with a "stacked rectangle" button style —
-/// a cream card with a dark border sitting atop a second, darker rectangle peeking out behind it
-/// — matching a supplied reference design. Both images are loose bundled resources, loaded via the
-/// shared `bundleImage(_:)` (see `BundleImage.swift` for why the plain `Image("name")` initializer
-/// isn't used here).
+/// **Layout (title-screen redesign, supersedes ADR-081's centered stack).** The illustration is
+/// the hero: a tiny angler on a dock, seen from above, with Scott's giant shadow passing under him.
+/// Both sit in the right 60%, so every control lives in a left column over plain water instead of
+/// a centered stack covering the art.
+/// Because the real "start" action happens on Rod, the screen's primary element is a console-style
+/// prompt that tells the player what to do next on their phone (or how to get connected), not a
+/// button. "How to Play"/"Credits" are a quiet left-aligned text menu with a cream hover bar;
+/// "Forget Device"/"Reset Progress" drop to a muted footer, and Reset asks for confirmation since
+/// it erases tier progress. All type is Fredoka (`Theme`), matching the logo and the rest of the
+/// HUD instead of system rounded.
 ///
-/// **Credits (ADR-087).** Ported from the `feat/ui-slice` branch's `CreditsView` — ownership of
-/// showing/dismissing it is purely local `@State` here (a full-screen `.overlay`, not a new
-/// `WorldViewModel.Screen` case), since Credits has no bearing on session/gameplay state, unlike
-/// every case that enum already models.
+/// **Credits (ADR-087).** Ownership of showing/dismissing it is purely local `@State` here (a
+/// full-screen `.overlay`, not a new `WorldViewModel.Screen` case), since Credits has no bearing
+/// on session/gameplay state, unlike every case that enum already models.
 struct MainMenuView: View {
     let connectionState: ConnectionState
     let pairedDeviceName: String?
@@ -41,200 +44,292 @@ struct MainMenuView: View {
     let onShowOnboarding: () -> Void
 
     @State private var isShowingCredits = false
+    @State private var isConfirmingReset = false
+
+    fileprivate static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
+    fileprivate static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
+    /// A deeper shade of the illustration's own teal, so the legibility gradient reads as deeper
+    /// water rather than a black box laid over it.
+    private static let deepWater = Color(red: 0.05, green: 0.23, blue: 0.27)
 
     private var isRodReady: Bool {
         connectionState == .ready || connectionState == .streaming
     }
 
-    private var statusText: String {
-        switch connectionState {
-        case .idle: "Waiting to connect..."
-        case .searching: "Searching for Rod..."
-        case .connecting: "Connecting to Rod..."
-        case .ready, .streaming: "Press \u{201C}Start Fishing\u{201D} on Rod to play"
-        case .disconnected: "Rod disconnected"
-        case .failed: "Connection failed"
-        }
+    private var isCalibrating: Bool {
+        isRodReady && calibrationStep != .complete
     }
 
     var body: some View {
-        ZStack {
-            backgroundImage
+        GeometryReader { proxy in
+            let isCompact = proxy.size.height < 700
 
-            VStack(spacing: 22) {
-                Spacer(minLength: 32)
+            ZStack(alignment: .leading) {
+                backgroundImage
 
-                bundleImage("logo_cts")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: 360)
-                    .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
+                VStack(alignment: .leading, spacing: 0) {
+                    bundleImage("logo_cts")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: isCompact ? 220 : 320)
+                        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
 
-                Spacer()
+                    Spacer(minLength: isCompact ? 20 : 40)
 
-                // Calibration guidance takes over this whole status area once Rod is connected
-                // but not yet (re)calibrated (ADR-064) — recalibration can now happen at any point
-                // after the very first pass too (relaxed to `HookPhase == .idle`, not gated to
-                // "before ever pressing Start Fishing"), so a returning player recalibrating from
-                // here sees the exact same live, step-reactive guidance.
-                statusPanel
+                    prompt(isCompact: isCompact)
 
-                // ADR-061: a player-facing recovery button for the Rod<->World BLE link, reported
-                // to occasionally wedge itself into a state that never reconnects on its own —
-                // previously only fixable by force-quitting and relaunching World. Shown only
-                // while not already connected; retrying a healthy link would just interrupt it.
-                if !isRodReady {
-                    Button("Retry Connection", action: onRetryConnection)
-                        .buttonStyle(StackedMenuButtonStyle(isProminent: true))
+                    menu
+                        .padding(.top, isCompact ? 24 : 44)
+
+                    Spacer(minLength: isCompact ? 20 : 40)
+
+                    footer
                 }
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+                .padding(.leading, isCompact ? 44 : 72)
+                .padding(.vertical, isCompact ? 36 : 60)
 
-                VStack(spacing: 14) {
-                    // ADR-064: lets a returning player revisit the intro/objective/levels pages
-                    // on demand — the automatic first-launch showing (`WorldViewModel.init`) only
-                    // ever happens once.
-                    // Secondary when "Retry Connection" is already the prominent action above;
-                    // promoted to the prominent style itself once connected, since it's then the
-                    // only actionable button left on this screen.
-                    Button("How to Play", action: onShowOnboarding)
-                        .buttonStyle(StackedMenuButtonStyle(isProminent: isRodReady))
-                    Button("Credits") { isShowingCredits = true }
-                        .buttonStyle(StackedMenuButtonStyle(isProminent: false))
-                    if hasPairedDevice {
-                        Text("Paired with \(pairedDeviceName ?? "Rod")")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-                    destructiveActionsRow
+                if isShowingCredits {
+                    CreditsView(onBack: { isShowingCredits = false })
                 }
-                .padding(.bottom, 56)
             }
-            .padding(.horizontal, 32)
-
-            if isShowingCredits {
-                CreditsView(onBack: { isShowingCredits = false })
-            }
+        }
+        .confirmationDialog(
+            "Reset all fishing progress?",
+            isPresented: $isConfirmingReset
+        ) {
+            Button("Reset Progress", role: .destructive, action: onResetProgression)
+        } message: {
+            Text("Unlocked levels and catch counts will be erased, and the tutorial will play again. This can't be undone.")
         }
     }
 
-    /// Full-bleed background photo, darkened toward the bottom so the status panel and buttons —
-    /// both sitting over the busy lower half of the reference photo — stay legible regardless of
-    /// what's underneath, matching the reference design's naturally darker waterline.
+    /// Fills the window at its own aspect ratio — the previous bare `.resizable()` stretched the
+    /// art to whatever the fullscreen display was. The left-to-center gradient is there for the small
+    /// text: cream on the untouched water is only about 4.2:1, below the 4.5:1 that size needs.
     private var backgroundImage: some View {
         ZStack {
-            bundleImage("main_menu_bg")
-                .resizable()
-                
+            Color.clear
+                .overlay {
+                    bundleImage("main_menu_bg")
+                        .resizable()
+                        .scaledToFill()
+                }
+                .clipped()
 
             LinearGradient(
-                colors: [.clear, .clear, .black.opacity(0.45)],
-                startPoint: .top,
-                endPoint: .bottom
+                stops: [
+                    .init(color: Self.deepWater.opacity(0.6), location: 0),
+                    .init(color: Self.deepWater.opacity(0.5), location: 0.36),
+                    .init(color: Self.deepWater.opacity(0), location: 0.6),
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
             )
         }
         .ignoresSafeArea()
     }
 
-    @ViewBuilder
-    private var statusPanel: some View {
-        Group {
-            if isRodReady, calibrationStep != .complete {
-                CalibrationGuidanceView(step: calibrationStep)
-            } else {
-                HStack(spacing: 8) {
-                    if isRodReady {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                    } else {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
-                    }
-                    Text(statusText)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-                .padding(.vertical, 4)
+    // MARK: Prompt
+
+    /// The screen's primary element: the next thing the player does on their Rod, phrased for
+    /// where they actually are — connecting, calibrating (ADR-064's live step guidance, same copy
+    /// as `CalibrationGuidanceView`), or ready — with the one recovery action (Retry) only when
+    /// the link is down. The headline is always an action, never a status.
+    private func prompt(isCompact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                statusIndicator
+                Text(statusLabel)
+                    .font(.fredoka(isCompact ? 15 : 17))
+                    .foregroundStyle(Self.cream.opacity(0.9))
+            }
+
+            Text(headline)
+                .font(.fredokaBold(isCompact ? 28 : 40))
+                .foregroundStyle(Self.cream)
+                .fixedSize(horizontal: false, vertical: true)
+                .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
+
+            if let hint {
+                Text(hint)
+                    .font(.fredoka(isCompact ? 16 : 18))
+                    .foregroundStyle(Self.cream.opacity(0.9))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !isRodReady {
+                Button("Retry Connection", action: onRetryConnection)
+                    .buttonStyle(PrimaryPillButtonStyle())
+                    .padding(.top, 8)
             }
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color.black.opacity(0.38))
-        )
+        .frame(maxWidth: isCompact ? 400 : 540, alignment: .leading)
     }
 
-    /// ADR-132: "Forget Device" (device pairing, see `PairedDeviceStore`/ADR-043) and "Reset
-    /// Progress" (tier-unlock progression) — two unrelated destructive actions that used to sit as
-    /// separate bare red texts stacked vertically (one under the paired-device row, one standalone
-    /// below "Credits"). Both now sit side by side as small background-chip buttons, matching the
-    /// screen's card language instead of relying on bare red text alone. Reported directly: "dua
-    /// tulisan bawah yang merah (forget sama reset), itu kasih background, ukuran kecil aja tapi
-    /// sampingan."
-    private var destructiveActionsRow: some View {
+    @ViewBuilder
+    private var statusIndicator: some View {
+        switch connectionState {
+        case .ready, .streaming:
+            Circle().fill(Color(red: 0.45, green: 0.85, blue: 0.5)).frame(width: 9, height: 9)
+        case .disconnected, .failed:
+            Circle().fill(Color(red: 0.95, green: 0.5, blue: 0.4)).frame(width: 9, height: 9)
+        case .idle, .searching, .connecting:
+            SearchingSpinner()
+        }
+    }
+
+    private var statusLabel: String {
+        if isCalibrating, let progress = calibrationStep.guidanceProgress {
+            return "Calibrating \u{00B7} \(progress) \u{00B7} \(calibrationStep.guidanceName)"
+        }
+        switch connectionState {
+        case .idle, .searching: return "Searching for Rod\u{2026}"
+        case .connecting: return "Connecting to Rod\u{2026}"
+        case .ready, .streaming: return "Rod connected"
+        case .disconnected: return "Rod disconnected"
+        case .failed: return "Connection failed"
+        }
+    }
+
+    private var headline: String {
+        if isCalibrating, let button = calibrationStep.rodCaptureButtonLabel {
+            return "Press \u{201C}\(button)\u{201D} on your Rod"
+        }
+        switch connectionState {
+        case .idle, .searching: return "Open the Rod app on your iPhone"
+        case .connecting: return "Linking up with your Rod"
+        case .ready, .streaming: return "Press \u{201C}Start Fishing\u{201D} on your Rod"
+        case .disconnected: return "Reopen the Rod app on your iPhone"
+        case .failed: return "Couldn\u{2019}t reach your Rod"
+        }
+    }
+
+    private var hint: String? {
+        if isCalibrating { return calibrationStep.guidanceInstruction }
+        switch connectionState {
+        case .idle, .searching: return "Keep it nearby with Bluetooth on."
+        case .connecting, .ready, .streaming: return nil
+        case .disconnected: return "It should reconnect on its own. If it doesn\u{2019}t, retry below."
+        case .failed: return "Check that Bluetooth is on for both devices, then retry."
+        }
+    }
+
+    // MARK: Menu and footer
+
+    private var menu: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            MenuItem(title: "How to Play", action: onShowOnboarding)
+            MenuItem(title: "Credits") { isShowingCredits = true }
+        }
+        // Optical alignment: the hover bar's inner padding would otherwise indent the item text
+        // past the logo and prompt edge above it.
+        .padding(.leading, -MenuItem.horizontalPadding)
+    }
+
+    private var footer: some View {
         HStack(spacing: 10) {
             if hasPairedDevice {
+                Text("Paired with \(pairedDeviceName ?? "Rod")")
+                    .foregroundStyle(Self.cream.opacity(0.85))
                 Button("Forget Device", role: .destructive, action: onForgetDevice)
-                    .buttonStyle(SmallDestructiveButtonStyle())
+                    .buttonStyle(FooterLinkButtonStyle())
+                Text("\u{00B7}").foregroundStyle(Self.cream.opacity(0.4))
             }
-            Button("Reset Progress", role: .destructive, action: onResetProgression)
-                .buttonStyle(SmallDestructiveButtonStyle())
+            Button("Reset Progress", role: .destructive) { isConfirmingReset = true }
+                .buttonStyle(FooterLinkButtonStyle())
+        }
+        .font(.fredoka(13))
+    }
+}
+
+// MARK: - Components
+
+/// A title-screen menu entry: plain cream Fredoka text at rest, inverted onto a cream bar on hover
+/// so the pointer always has one clear "selected" row — the classic game-menu cursor, instead of
+/// every option being a heavy card competing with the prompt above.
+private struct MenuItem: View {
+    static let horizontalPadding: CGFloat = 14
+
+    let title: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.fredokaBold(24))
+                .foregroundStyle(isHovered ? MainMenuView.ink : MainMenuView.cream)
+                .padding(.horizontal, Self.horizontalPadding)
+                .padding(.vertical, 7)
+                .frame(width: 240, alignment: .leading)
+                .background(
+                    MainMenuView.cream.opacity(isHovered ? 1 : 0),
+                    in: RoundedRectangle(cornerRadius: 10)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .animation(.easeOut(duration: 0.12), value: isHovered)
+    }
+}
+
+/// The single filled button on the screen, used only for the connection-recovery action — when
+/// it's visible it's the one thing the player can do on this Mac to make progress.
+private struct PrimaryPillButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.fredokaBold(17))
+            .foregroundStyle(MainMenuView.ink)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 10)
+            .background(MainMenuView.cream, in: Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
+    }
+}
+
+/// Low-emphasis destructive links for the footer: muted until hovered, so rare actions stay
+/// findable without shouting red on the title screen.
+private struct FooterLinkButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        FooterLink(configuration: configuration)
+    }
+
+    private struct FooterLink: View {
+        let configuration: ButtonStyleConfiguration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .foregroundStyle(
+                    isHovered
+                        ? Color(red: 1, green: 0.6, blue: 0.5)
+                        : MainMenuView.cream.opacity(configuration.isPressed ? 0.6 : 1)
+                )
+                .underline(isHovered)
+                .onHover { isHovered = $0 }
         }
     }
 }
 
-/// Small background-chip treatment for secondary destructive actions (ADR-132) — bare red text
-/// alone read as an undesigned afterthought next to the rest of the screen's stacked-card language.
-/// Same dark-ink + white-border materials as `StackedMenuButtonStyle`, just scaled down to a pill
-/// and without the offset "stacked" second rectangle, since these are minor/rare actions rather
-/// than primary navigation.
-private struct SmallDestructiveButtonStyle: ButtonStyle {
-    private static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
+/// Small arc spinner for the searching/connecting states. Drawn by hand (not `ProgressView`) so it
+/// takes the menu's cream color at the label's size, and stays still under Reduce Motion.
+private struct SearchingSpinner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isSpinning = false
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.caption2.bold())
-            .foregroundStyle(.red.opacity(0.85))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Self.ink.opacity(configuration.isPressed ? 0.6 : 0.9), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.6), lineWidth: 1))
-    }
-}
-
-/// The "stacked rectangle" button look from the reference design (ADR-081): a cream, dark-bordered
-/// card with a second, darker rectangle offset behind/below it, reading as two stacked cards
-/// rather than a flat button. `isProminent` scales text/padding for a primary vs. secondary role
-/// (matching the reference's larger "Start Fishing" vs. smaller "Credits") without changing the
-/// stacked-card treatment itself. Pressing narrows the offset between the two rectangles, reading
-/// as the top card physically pressing down onto its stack.
-private struct StackedMenuButtonStyle: ButtonStyle {
-    var isProminent: Bool
-
-    private static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
-    private static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
-
-    func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
-        configuration.label
-            .font(.system(size: isProminent ? 20 : 17, weight: .heavy, design: .rounded))
-            .foregroundStyle(Self.ink)
-            .padding(.horizontal, isProminent ? 36 : 28)
-            .padding(.vertical, isProminent ? 16 : 12)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Self.ink)
-                        .offset(y: pressed ? 2 : 5)
-                    RoundedRectangle(cornerRadius: 14)
-                        .fill(Self.cream)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14)
-                                .stroke(Self.ink, lineWidth: 2.5)
-                        )
-                        .offset(y: pressed ? 3 : 0)
-                }
+    var body: some View {
+        Circle()
+            .trim(from: 0, to: 0.7)
+            .stroke(MainMenuView.cream, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .frame(width: 11, height: 11)
+            .rotationEffect(.degrees(isSpinning ? 360 : 0))
+            .animation(
+                reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false),
+                value: isSpinning
             )
-            .animation(.easeOut(duration: 0.08), value: pressed)
+            .onAppear { isSpinning = true }
     }
 }
