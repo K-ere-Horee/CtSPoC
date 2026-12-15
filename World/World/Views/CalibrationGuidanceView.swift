@@ -25,34 +25,13 @@ struct CalibrationGuidanceView: View {
     private static let panelColor = Color(red: 0.16, green: 0.12, blue: 0.09)
 
     private var title: String {
-        switch step {
-        case .idle: "Step 1 of 3 \u{2014} Idle Pose"
-        case .cast: "Step 2 of 3 \u{2014} Cast Gesture"
-        case .reel: "Step 3 of 3 \u{2014} Reel Gesture"
-        case .complete: "Calibration Complete"
-        }
+        guard let progress = step.guidanceProgress else { return "Calibration Complete" }
+        return "\(progress) \u{2014} \(step.guidanceName)"
     }
 
-    private var instruction: String {
-        switch step {
-        case .idle: "Hold your rod naturally \u{2014} the way you'd rest it while waiting for a bite."
-        case .cast: "Perform one natural forward casting motion with your rod."
-        case .reel: "Reel naturally for a moment, as if bringing in a catch."
-        case .complete: "Your rod is calibrated and ready to fish."
-        }
-    }
+    private var instruction: String { step.guidanceInstruction }
 
-    /// The exact label on Rod's own Calibrate button for this step — mirrors
-    /// `Rod/Rod/ContentView.swift`'s `calibrationButtonTitle` so the two can never drift apart in
-    /// what they tell the player to press.
-    private var rodButtonLabel: String? {
-        switch step {
-        case .idle: "Capture Idle Pose"
-        case .cast: "Capture Cast Gesture"
-        case .reel: "Capture Reel Gesture"
-        case .complete: nil
-        }
-    }
+    private var rodButtonLabel: String? { step.rodCaptureButtonLabel }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -80,5 +59,50 @@ struct CalibrationGuidanceView: View {
         .frame(maxWidth: 360)
         .background(Self.panelColor, in: RoundedRectangle(cornerRadius: 20))
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white, lineWidth: 2))
+    }
+}
+
+/// Calibration guidance copy, kept in one place so `CalibrationGuidanceView`'s card (mid-session
+/// recalibration) and `MainMenuView`'s title-screen prompt (first calibration) can present it
+/// differently without ever drifting apart in wording.
+extension CalibrationStep {
+    /// "Step N of 3", or `nil` once calibration is complete.
+    var guidanceProgress: String? {
+        switch self {
+        case .idle: "Step 1 of 3"
+        case .cast: "Step 2 of 3"
+        case .reel: "Step 3 of 3"
+        case .complete: nil
+        }
+    }
+
+    var guidanceName: String {
+        switch self {
+        case .idle: "Idle Pose"
+        case .cast: "Cast Gesture"
+        case .reel: "Reel Gesture"
+        case .complete: "Calibration Complete"
+        }
+    }
+
+    var guidanceInstruction: String {
+        switch self {
+        case .idle: "Hold your rod naturally \u{2014} the way you'd rest it while waiting for a bite."
+        case .cast: "Perform one natural forward casting motion with your rod."
+        case .reel: "Reel naturally for a moment, as if bringing in a catch."
+        case .complete: "Your rod is calibrated and ready to fish."
+        }
+    }
+
+    /// The exact label on Rod's own Calibrate button for this step — mirrors
+    /// `Rod/Rod/ContentView.swift`'s `calibrationButtonTitle` so the two can never drift apart in
+    /// what they tell the player to press.
+    var rodCaptureButtonLabel: String? {
+        switch self {
+        case .idle: "Capture Idle Pose"
+        case .cast: "Capture Cast Gesture"
+        case .reel: "Capture Reel Gesture"
+        case .complete: nil
+        }
     }
 }
