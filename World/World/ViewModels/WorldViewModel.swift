@@ -851,7 +851,7 @@ final class WorldViewModel: ObservableObject {
 
     /// Steps the verlet fishing-line rope (ADR-108) each frame while the hook is in the water — point
     /// 0 pinned to the rod's true tip end (`RodRigController.tipEndPosition`, ADR-110 — not
-    /// `tipEntity`'s own position, which sits 0.25 m short at the Tip bone's head and reads as
+    /// `tipPosition`, which sits 0.25 m short at the Tip bone's head and reads as
     /// anchored partway down the rod toward the handle/camera side rather than at its actual end),
     /// the far end pinned to the hook. ADR-109: the rope is shown *only* once the hook has splashed
     /// down (`.hookInWater` and the fight phases), not during the cast arc (`.flying`) — the line
@@ -901,8 +901,8 @@ final class WorldViewModel: ObservableObject {
         debugRopeLogTimer += deltaTime
         if debugRopeLogTimer >= 1.0 {
             debugRopeLogTimer = 0
-            let rawTip = rodRig?.tipEntity?.position(relativeTo: nil) ?? .zero
-            print("[ADR-113] tipEndPosition=\(tip) rawTipEntity=\(rawTip) hook=\(hook) controllerPos=\(controllerEntity?.position(relativeTo: nil) ?? .zero) ropeFirst=\(fishingRope.debugFirstPoint) ropeLast=\(fishingRope.debugLastPoint)")
+            let rawTip = rodRig?.tipPosition ?? .zero
+            print("[ADR-113] tipEndPosition=\(tip) tipPosition=\(rawTip) hook=\(hook) controllerPos=\(controllerEntity?.position(relativeTo: nil) ?? .zero) ropeFirst=\(fishingRope.debugFirstPoint) ropeLast=\(fishingRope.debugLastPoint)")
         }
         #endif
     }
@@ -1092,13 +1092,13 @@ final class WorldViewModel: ObservableObject {
         guard
             let controllerEntity,
             let hookEntity,
-            let tipEntity = rodRig?.tipEntity
+            rodRig?.tipPosition != nil
         else {
             // A valid cast reaching this point with the scene not fully set up would otherwise
             // fail with zero signal — mirrors the decode-failure/dropped-message logging
             // philosophy elsewhere in the transport layer (ADR-062/063).
             #if DEBUG
-            print("[CAST] launchHook rejected: scene not ready (controllerEntity=\(self.controllerEntity != nil) hookEntity=\(self.hookEntity != nil) tipEntity=\(self.rodRig?.tipEntity != nil))")
+            print("[CAST] launchHook rejected: scene not ready (controllerEntity=\(self.controllerEntity != nil) hookEntity=\(self.hookEntity != nil) tip=\(self.rodRig?.tipPosition != nil))")
             #endif
             return
         }
@@ -1108,8 +1108,9 @@ final class WorldViewModel: ObservableObject {
         let heading = Float(rodState.orientation.heading)
         let swungOrientation = controllerEntity.orientation
         controllerEntity.orientation = rodRotation(heading: heading, tilt: 0)
-        let tipPosition = tipEntity.position(relativeTo: nil)
+        let restingTip = rodRig?.tipPosition
         controllerEntity.orientation = swungOrientation
+        guard let tipPosition = restingTip else { return }
 
         hookEntity.isEnabled = true
         hookEntity.position = tipPosition
