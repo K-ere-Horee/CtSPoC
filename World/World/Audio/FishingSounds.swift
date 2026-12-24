@@ -118,7 +118,7 @@ final class FishingSounds {
         }
     }
 
-    /// Loops `ambience_lake.mp3` while `WorldViewModel.screen == .playing` (ADR-084 amendment) —
+    /// Loops the lake ambience (`ambienceLake` with `ambienceMeadow` on top) while `WorldViewModel.screen == .playing` (ADR-084 amendment) —
     /// gameplay's continuous background bed, alongside `reelFight` during an actual fight. Silent
     /// during `.loading` and at the Main Menu/Onboarding, where `idle` plays instead — the two
     /// never overlap and one of them is always active whenever the other isn't. Frame-driven, same
@@ -129,9 +129,30 @@ final class FishingSounds {
         isAmbienceLoopActive = active
         if active {
             sounds.startLoop(.ambienceLake)
+            sounds.startLoop(.ambienceMeadow)
         } else {
             sounds.stopLoop(.ambienceLake)
+            sounds.stopLoop(.ambienceMeadow)
         }
+    }
+
+    /// An animal made itself heard. `nearness` is 1 close by and falls towards 0 with distance.
+    /// The presenter's sign that the hidden catch is on the next bite.
+    func machineArmed() { sounds.play(.uiClick) }
+
+    func machineCaught() { sounds.play(.machineStatic) }
+
+    /// Silent whenever the ambience is, so nothing quacks in the menu or over the catch cutscene.
+    func wildlifeCalled(_ call: WildlifeCall, pan: Float, nearness: Float) {
+        guard isAmbienceLoopActive else { return }
+        let variants: [SoundManager.Sound] = switch call {
+        case .quack: [.duckQuack1, .duckQuack2, .duckQuack3]
+        case .peep: [.ducklingPeep1, .ducklingPeep2, .ducklingPeep3]
+        case .flock: [.flockCall]
+        case .splash: [.heronSplash]
+        }
+        guard let sound = variants.randomElement() else { return }
+        sounds.play(sound, volumeOverride: sound.defaultVolume * nearness, pan: pan)
     }
 
     /// Loops `idle.wav` while `WorldViewModel.screen` is `.mainMenu`/`.onboarding` (ADR-084) — the

@@ -60,13 +60,16 @@ struct ContentView: View {
 
             if viewModel.screen == .playing, viewModel.hookPhase == .result,
                 !viewModel.isShowingCatchCutscene, let result = fishFight.lastCatchResult {
-                ResultView(result: result)
+                ResultView(
+                    result: result,
+                    progress: speciesProgressEntries.first { $0.id == result.speciesID }
+                )
             }
 
         }
     }
 
-    /// Scrim + centered card, matching `ResultView`'s own treatment — the player deliberately
+    /// Scrim + centered card — the player deliberately
     /// chose to recalibrate mid-session, so a focused overlay avoids any ambiguity about game
     /// state during the walkthrough (casting/reeling are already impossible while `hookPhase ==
     /// .idle` requires no fish/hook in flight to begin with).
@@ -95,35 +98,40 @@ struct ContentView: View {
                 }
                 .ignoresSafeArea()
 
-                // ADR-105: fps/connection readout moved from top-leading to bottom-leading and
-                // restyled onto the same dark-card + white-border language as the rest of the HUD.
-                VStack(alignment: .leading) {
-                    Spacer()
-                    statusBox
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
+                Group {
+                    // ADR-105: fps/connection readout moved from top-leading to bottom-leading and
+                    // restyled onto the same dark-card + white-border language as the rest of the HUD.
+                    VStack(alignment: .leading) {
+                        Spacer()
+                        statusBox
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
 
-                // ADR-100: last-catch stats, floating top-trailing — mirrors `fpsIndicator`'s
-                // top-leading placement, kept visible outside the catch-cutscene fade below since
-                // it's a persistent readout rather than routine in-fight HUD.
-                VStack(alignment: .trailing) {
-                    LastCatchStatBoxView(result: fishFight.lastCatchResult)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding()
+                    // ADR-100: last-catch stats, floating top-trailing — mirrors `fpsIndicator`'s
+                    // top-leading placement, kept visible outside the catch-cutscene fade below since
+                    // it's a persistent readout rather than routine in-fight HUD.
+                    VStack(alignment: .trailing) {
+                        LastCatchStatBoxView(result: fishFight.lastCatchResult)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding()
 
-                // ADR-119: species-progress "fish log," floating top-leading — the top-leading
-                // corner has been free since ADR-105 moved the fps/connection card to
-                // bottom-leading. Kept visible outside the catch-cutscene fade below, same
-                // persistent-readout reasoning as `LastCatchStatBoxView`.
-                VStack(alignment: .leading) {
-                    SpeciesProgressView(entries: speciesProgressEntries)
-                    Spacer()
+                    // ADR-119: species-progress "fish log," floating top-leading — the top-leading
+                    // corner has been free since ADR-105 moved the fps/connection card to
+                    // bottom-leading. Kept visible outside the catch-cutscene fade below, same
+                    // persistent-readout reasoning as `LastCatchStatBoxView`.
+                    VStack(alignment: .leading) {
+                        SpeciesProgressView(entries: speciesProgressEntries)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
+                // The result shows the same numbers, larger, and shares the left edge with the fish log.
+                .opacity(viewModel.hookPhase == .result ? 0 : 1)
+                .animation(.easeOut(duration: 0.2), value: viewModel.hookPhase)
 
                 // MARK: - Debug purpose only. Can ignore
                 /*
@@ -187,6 +195,7 @@ struct ContentView: View {
                         )
                         .frame(width: geometry.size.width * 0.4)
                         .padding(.top, 24)
+                        .opacity(viewModel.hookPhase == .result ? 0 : 1)
 
                         LineTensionView(
                             isFighting: fishFight.hasFishOnHook,

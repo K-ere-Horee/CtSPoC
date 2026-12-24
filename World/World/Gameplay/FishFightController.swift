@@ -102,6 +102,12 @@ final class FishFightController: ObservableObject {
     private var currentSpecies: FishSpecies?
     private var currentWeight: Double = 0
     private var currentLength: Double = 0
+    /// The fish on the hook, for World to show before the catch is decided.
+    var catchInProgress: (speciesID: String, length: Double)? {
+        currentSpecies.map { ($0.id, currentLength) }
+    }
+    /// Puts `MachineCatch` on the next bite instead of leaving it to luck.
+    var isMachineNext = false
     private var currentCastDistance: Float = 0
     /// Hook-to-rod distance on the first `updateFight` tick of the current fight — the baseline
     /// `escapeDistanceAllowance` is measured against. `nil` outside a fight.
@@ -216,7 +222,9 @@ final class FishFightController: ObservableObject {
         biteWindowProgress = 0
         biteAttemptsUsed = 0
 
-        let species = FishCatalog.randomSpecies(unlockedTiers: progressionStore.unlockedTiers)
+        let isMachine = isMachineNext || Int.random(in: 1...MachineCatch.odds) == 1
+        isMachineNext = false
+        let species = isMachine ? MachineCatch.species : FishCatalog.randomSpecies(unlockedTiers: progressionStore.unlockedTiers)
         currentSpecies = species
         let window = sizeRollWindow
         currentWeight = Self.biasedRoll(in: species.weightRange, floorRatio: window.floor, ceilingRatio: window.ceiling)
@@ -351,7 +359,10 @@ final class FishFightController: ObservableObject {
         var stars = 0
         var coins = 0
         var isNewRecord = false
-        if outcome == .caught {
+        if outcome == .caught, species.id == MachineCatch.species.id {
+            // Not a fish: it counts towards no tier and no record.
+            coins = species.value
+        } else if outcome == .caught {
             stars = Self.stars(forWeight: currentWeight, in: species.weightRange)
             coins = Self.coins(baseValue: species.value, stars: stars)
             isNewRecord = recordStore.recordCatch(speciesID: species.id, weight: currentWeight)
