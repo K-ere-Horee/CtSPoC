@@ -25,8 +25,7 @@ final class RodViewModel: ObservableObject {
     @Published private(set) var motionAccelerationZ: Double = 0
     @Published private(set) var motionRotationRate: Double = 0
     @Published private(set) var lastError: String?
-    @Published private(set) var calibrationStep: CalibrationStep = .idle
-    @Published private(set) var calibrationSampleCount = 0
+    @Published private(set) var calibrationStep: CalibrationStep = .notStarted
     /// Gates cast/reel gesture reporting. The player must explicitly
     /// "Start Fishing" (after calibrating) before physical motion is
     /// interpreted as gameplay intent; "End Fishing" clears it again.
@@ -50,7 +49,7 @@ final class RodViewModel: ObservableObject {
     @Published private(set) var tutorialAdvanceRequested = false
     @Published private(set) var tutorialSkipRequested = false
 
-    /// Debug-only: the calibrated `reelSpeed` ramp's min/max rotation rate (`calibrateMotion()`'s
+    /// Debug-only: the calibrated `reelSpeed` ramp's min/max rotation rate (`MotionCalibrator`'s
     /// `.reel` step), surfaced so a narrow calibrated range — the leading suspect for the
     /// "reel speed feels constant" report, see `CHECKPOINT.md`'s ADR-042 follow-up TODO — can be
     /// confirmed or ruled out from a live device during the next playtest instead of guessed at.
@@ -89,7 +88,10 @@ final class RodViewModel: ObservableObject {
     /// any sent flick so a hook-set's own follow-through can't immediately also register as a
     /// fight-flick (reported directly as line tension dipping right at the start of a fight).
     private var lastFlickSentAt = Date.distantPast
-    private var calibrationSamples: [RodMotionInput] = []
+    private var calibrator = MotionCalibrator()
+    private var profileBeforeCalibration: MotionProfile?
+    /// Whether the profile's headings are from an earlier session (`RodMotionInterpreter.recenterYaw`).
+    private var isYawStale = true
     /// Guards against unbounded concurrent sends: `publishState()` fires on every motion sample
     /// (up to the CoreMotion update rate), and each one used to spawn its own unstructured `Task`
     /// with no backpressure — if a send was momentarily slow, tasks piled up and could finish out
@@ -115,7 +117,7 @@ final class RodViewModel: ObservableObject {
         self.motionManager = motionManager
         if let storedProfile = Self.loadMotionProfile() {
             motionInterpreter.updateProfile(storedProfile)
-            calibrationStep = storedProfile.isComplete ? .complete : .idle
+            calibrationStep = storedProfile.isComplete ? .complete : .notStarted
         }
         self.motionInterpreter = motionInterpreter
         self.spatialManager = spatialManager
@@ -127,7 +129,7 @@ final class RodViewModel: ObservableObject {
             Task { @MainActor in
                 self?.motion = sample
                 self?.hasMotionSample = true
-                self?.collectCalibrationSample()
+                self?.updateCalibration()
                 #if DEBUG
                 print("Rod onUpdate")
                 #endif
@@ -168,6 +170,7 @@ final class RodViewModel: ObservableObject {
         guard !hasStarted else { return }
         hasStarted = true
         debugRecorder.start()
+        isYawStale = true
         motionManager.start()
         #if DEBUG
         print("Motion Update, sample count: \(debugRecorder.sampleCount)")
@@ -188,19 +191,15 @@ final class RodViewModel: ObservableObject {
         hasStarted = false
     }
 
-    /// The World this session is paired with (see `PairedCentralStore`), for display in Developer
-    /// Details — `nil` until a central has ever subscribed. `CBCentral` has no display name, only
-    /// an identifier, so only a short ID is shown.
-    var pairedDeviceShortID: String? { transport.pairedDeviceShortID }
-    var hasPairedDevice: Bool { transport.hasPairedDevice }
-
-    /// Clears the saved pairing so the next Mac to subscribe becomes the new paired device.
-    func forgetPairedDevice() {
-        transport.forgetPairedDevice()
-    }
+    /// What World calls this phone ("Rod 427"), so the player can match the two screens.
+    var rodName: String { transport.rodName }
 
     func startFishing() {
         guard calibrationStep == .complete else { return }
+        if isYawStale {
+            motionInterpreter.recenterYaw(on: motion.yaw)
+            isYawStale = false
+        }
         isFishing = true
     }
 
@@ -242,59 +241,36 @@ final class RodViewModel: ObservableObject {
     }
 
     /// Requires `hookPhase == .idle` (ADR-064) rather than the old `!isFishing`-only gate — a
-    /// player can now recalibrate at any point the hook itself isn't mid-cast/fight, including
-    /// mid-session, not only before ever pressing "Start Fishing." Motion during recalibration
-    /// naturally can't be misread as a real cast/reel gesture in the meantime: re-entering the
-    /// sequence (the `case .complete:` branch below) sets `profile.isComplete = false` right away,
-    /// which already makes `RodMotionInterpreter` report `.invalid` until the sequence completes
-    /// again, independent of this gate.
-    func calibrateMotion() {
-        guard hasMotionSample, hookPhase == .idle else { return }
-        switch calibrationStep {
-        case .idle:
-            guard calibrationSamples.count >= 3 else { return }
-            motionInterpreter.setIdlePose(averagePose(of: calibrationSamples))
-            motionInterpreter.profile.isComplete = false
-            calibrationSamples.removeAll(keepingCapacity: true)
-            calibrationSampleCount = 0
-            calibrationStep = .cast
-        case .cast:
-            let samples = calibrationSamples
-            guard samples.count >= 3 else { return }
-            motionInterpreter.profile.castPose = averagePose(of: Array(samples.suffix(10)))
-            let peakAccelerationSample = samples.max { abs($0.accelerationZ) < abs($1.accelerationZ) }
-            let peakAcceleration = abs(peakAccelerationSample?.accelerationZ ?? 0.08)
-            let duration = max(0.15, (samples.last?.timestamp ?? 0) - (samples.first?.timestamp ?? 0))
-            motionInterpreter.profile.castAcceleration = max(0.01, peakAcceleration * 0.2)
-            motionInterpreter.profile.castAccelerationSign = (peakAccelerationSample?.accelerationZ ?? 1) >= 0 ? 1 : -1
-            motionInterpreter.profile.castDuration = min(0.8, duration)
-            calibrationSamples.removeAll(keepingCapacity: true)
-            calibrationSampleCount = 0
-            calibrationStep = .reel
-        case .reel:
-            let samples = calibrationSamples
-            guard samples.count >= 3 else { return }
-            motionInterpreter.profile.reelPose = averagePose(of: samples)
-            let rates = samples.map(\.rotationRateMagnitude)
-            let averageRate = rates.reduce(0, +) / Double(rates.count)
-            let peakRate = rates.max() ?? averageRate
-            motionInterpreter.profile.reelRotationRate = max(0.2, averageRate * 0.45)
-            motionInterpreter.profile.reelFullRotationRate = max(
-                motionInterpreter.profile.reelRotationRate + 0.3,
-                peakRate
-            )
-            motionInterpreter.profile.isComplete = true
-            calibrationSamples.removeAll(keepingCapacity: true)
-            calibrationSampleCount = 0
-            calibrationStep = .complete
-            Self.saveMotionProfile(motionInterpreter.profile)
-        case .complete:
-            calibrationStep = .idle
-            motionInterpreter.profile.isComplete = false
-            Self.saveMotionProfile(motionInterpreter.profile)
+    /// player can recalibrate at any point the hook itself isn't mid-cast/fight, including
+    /// mid-session. Motion during calibration can't be misread as a real cast/reel gesture:
+    /// `profile.isComplete = false` makes `RodMotionInterpreter` report `.invalid` until it ends.
+    func startCalibration() {
+        guard hasMotionSample, hookPhase == .idle, !calibrationStep.isInProgress else { return }
+        profileBeforeCalibration = motionInterpreter.profile.isComplete ? motionInterpreter.profile : nil
+        motionInterpreter.profile.isComplete = false
+        isCastingArmed = false
+        calibrator.start()
+        calibrationStep = calibrator.step
+    }
+
+    /// Goes back to the previous calibration, if there was one.
+    func cancelCalibration() {
+        guard calibrationStep.isInProgress else { return }
+        motionInterpreter.updateProfile(profileBeforeCalibration ?? MotionProfile())
+        calibrationStep = profileBeforeCalibration == nil ? .notStarted : .complete
+    }
+
+    private func updateCalibration() {
+        guard calibrationStep.isInProgress, calibrator.add(motionInput) else { return }
+        calibrationStep = calibrator.step
+        fishingHaptics.calibrationAdvanced(to: calibrationStep)
+        if calibrationStep == .complete {
+            motionInterpreter.updateProfile(calibrator.profile)
+            Self.saveMotionProfile(calibrator.profile)
+            isYawStale = false
+        } else {
+            motionInterpreter.setIdlePose(calibrator.profile.idlePose)
         }
-        updateAction()
-        publishState()
     }
 
     private func startSpatialSession() {
@@ -493,22 +469,6 @@ final class RodViewModel: ObservableObject {
             yaw: motion.yaw,
             rotationRateMagnitude: motion.rotationRateMagnitude,
             accelerationZ: motion.accelerationZ
-        )
-    }
-
-    private func collectCalibrationSample() {
-        guard calibrationStep != .complete else { return }
-        calibrationSamples.append(motionInput)
-        if calibrationSamples.count > 180 { calibrationSamples.removeFirst() }
-        calibrationSampleCount = calibrationSamples.count
-    }
-
-    private func averagePose(of samples: [RodMotionInput]) -> MotionPose {
-        let count = Double(samples.count)
-        return MotionPose(
-            pitch: samples.map(\.pitch).reduce(0, +) / count,
-            roll: samples.map(\.roll).reduce(0, +) / count,
-            yaw: samples.map(\.yaw).reduce(0, +) / count
         )
     }
 

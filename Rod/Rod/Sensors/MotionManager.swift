@@ -21,7 +21,9 @@ final class MotionManager {
     func start() {
         guard manager.isDeviceMotionAvailable else { return }
 
-        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        // A flick swings the phone 150° in about 0.15 s. An iPhone 17 delivered a sample every 60 ms
+        // when asked for 30 Hz, too few to describe it, and every 30 ms when asked for 60 Hz.
+        manager.deviceMotionUpdateInterval = 1.0 / 60.0
         manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
             guard let motion else { return }
             self?.onUpdate?(MotionSample(

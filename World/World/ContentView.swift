@@ -34,9 +34,11 @@ struct ContentView: View {
             if viewModel.screen == .mainMenu {
                 MainMenuView(
                     connectionState: viewModel.connectionState,
+                    rodChoices: viewModel.rodChoices,
                     pairedDeviceName: viewModel.pairedDeviceName,
                     hasPairedDevice: viewModel.hasPairedDevice,
                     calibrationStep: viewModel.rodState.calibrationStep,
+                    onChooseRod: viewModel.connect(to:),
                     onForgetDevice: viewModel.forgetPairedDevice,
                     onResetProgression: viewModel.resetProgression,
                     onRetryConnection: viewModel.retryConnection,
@@ -241,6 +243,7 @@ struct ContentView: View {
             SpeciesProgressEntry(
                 id: species.id,
                 name: species.name,
+                tier: species.tier,
                 caught: fishFight.catchCount(forSpeciesID: species.id),
                 target: species.catchTarget
             )

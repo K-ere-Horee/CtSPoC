@@ -49,13 +49,21 @@ struct ContentView: View {
                     // game, and relying on color alone as the only "connected" signal read as
                     // undesigned. Same status text at every connection state now, just tagged with
                     // that shared card language instead of hue-shifting.
-                    Text(viewModel.connectionState.rawValue.uppercased())
+                    Text("\(viewModel.rodName) \u{00B7} \(connectionLabel)")
                         .font(.subheadline.bold())
                         .foregroundStyle(.white.opacity(0.9))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 4)
                         .background(Self.panelColor, in: Capsule())
                         .overlay(Capsule().stroke(.white, lineWidth: 1.5))
+                    if !isConnected {
+                        Text(connectionHint)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 40)
+                            .padding(.top, 4)
+                    }
                 }
 
                 // ADR-133: "Next"/"Skip Intro" only apply to the tutorial's first step now — every
@@ -67,20 +75,22 @@ struct ContentView: View {
                         .padding(.horizontal, 32)
                 }
 
-                fishingButton
-                    .padding(.horizontal, 32)
-
-                if viewModel.isFishing {
-                    startCastingButton
+                if viewModel.calibrationStep == .complete {
+                    fishingButton
                         .padding(.horizontal, 32)
-                }
 
-                if viewModel.calibrationStep != .complete {
-                    Text(calibrationInstruction)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 40)
+                    if viewModel.isFishing {
+                        startCastingButton
+                            .padding(.horizontal, 32)
+                    }
+                } else {
+                    CalibrationControls(
+                        step: viewModel.calibrationStep,
+                        canStart: viewModel.hasMotionSample && viewModel.hookPhase == .idle,
+                        onStart: viewModel.startCalibration,
+                        onCancel: viewModel.cancelCalibration
+                    )
+                    .padding(.horizontal, 32)
                 }
 
                 if let lastError = viewModel.lastError {
@@ -89,10 +99,6 @@ struct ContentView: View {
                         .foregroundStyle(.red)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 40)
-                }
-
-                if viewModel.hasPairedDevice {
-                    pairedDeviceRow
                 }
 
                 Spacer()
@@ -117,45 +123,45 @@ struct ContentView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        viewModel.calibrateMotion()
-                    } label: {
-                        Label(calibrationButtonTitle, systemImage: "scope")
-                    }
+                    Button("Recalibrate", systemImage: "scope", action: viewModel.startCalibration)
                     // ADR-064: recalibration is now available any time the hook itself isn't
                     // mid-cast/fight (hookPhase == .idle), not just before ever pressing "Start
-                    // Fishing" — matches `RodViewModel.calibrateMotion()`'s own relaxed guard.
-                    .disabled(!viewModel.hasMotionSample || viewModel.hookPhase != .idle)
+                    // Fishing" — matches `RodViewModel.startCalibration()`'s own relaxed guard.
+                    .disabled(!viewModel.hasMotionSample || viewModel.hookPhase != .idle || viewModel.calibrationStep != .complete)
                 }
             }
         }
         .fullScreenCover(isPresented: $showFishPreview) {
             FishPreviewView()
         }
-        .onAppear { viewModel.start() }
-        .onDisappear { viewModel.stop() }
+        .onAppear {
+            // Playing is motion, not touch, so iOS would otherwise lock the phone mid-game and drop
+            // the connection.
+            UIApplication.shared.isIdleTimerDisabled = true
+            viewModel.start()
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            viewModel.stop()
+        }
     }
 
-    /// Standalone, non-debug pairing-recovery affordance (ADR-062) — `TransportClient.didSubscribeTo` silently ignores any central
-    /// whose identifier doesn't match `PairedCentralStore`'s saved one — the subscription still
-    /// succeeds at the BLE protocol level (so World can read `.ready`/`.streaming` as if
-    /// everything's fine), but Rod never actually sends it anything. Without this row, a stale
-    /// saved pairing (e.g. after World's own "Forget Device" only clears World's side, or after
-    /// reinstalling/testing against a different Mac) was permanently unrecoverable from Rod's UI —
-    /// `RodViewModel.forgetPairedDevice()` already existed and worked, it simply had no visible
-    /// caller. Mirrors World's own `MainMenuView.pairedDeviceRow` for the same recovery action.
-    private var pairedDeviceRow: some View {
-        VStack(spacing: 4) {
-            Text("Paired with \(viewModel.pairedDeviceShortID ?? "Mac")")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            Button("Forget Paired Mac", role: .destructive) {
-                viewModel.forgetPairedDevice()
-            }
-            .font(.caption)
-            .buttonStyle(.plain)
-            .foregroundStyle(.red.opacity(0.8))
+    private var isConnected: Bool {
+        viewModel.connectionState == .ready || viewModel.connectionState == .streaming
+    }
+
+    private var connectionLabel: String {
+        switch viewModel.connectionState {
+        case .ready, .streaming: "Connected"
+        case .failed: "Bluetooth unavailable"
+        case .idle, .searching, .connecting, .disconnected: "Looking for Mac"
         }
+    }
+
+    private var connectionHint: String {
+        viewModel.connectionState == .failed
+            ? "Turn on Bluetooth and allow it for this app in Settings."
+            : "Open Catch the Scott on your Mac. It connects by itself; if it asks, pick \(viewModel.rodName)."
     }
 
     /// Single button whose label/action swaps with `isFishing`, rather than two always-present
@@ -183,7 +189,6 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(viewModel.calibrationStep != .complete)
         }
     }
 
@@ -261,19 +266,12 @@ struct ContentView: View {
                 statusRow("Motion Phase", value: viewModel.motionPhase.rawValue)
                 statusRow("Hook Phase", value: viewModel.hookPhase.rawValue)
                 statusRow("Fishing", value: viewModel.isFishing ? "active" : "inactive")
-                if viewModel.hasPairedDevice {
-                    statusRow("Paired Mac", value: viewModel.pairedDeviceShortID ?? "--")
-                    Button("Forget Paired Mac", role: .destructive) {
-                        viewModel.forgetPairedDevice()
-                    }
-                    .font(.caption)
-                }
+                statusRow("Name", value: viewModel.rodName)
             }
 
             Group {
                 Text("Calibration").font(.caption.bold()).foregroundStyle(.secondary)
                 statusRow("Step", value: viewModel.calibrationStep.rawValue)
-                statusRow("Samples", value: String(viewModel.calibrationSampleCount))
             }
 
             Group {
@@ -328,23 +326,5 @@ struct ContentView: View {
     private func formatDirection(_ state: RodState) -> String {
         guard let x = state.directionX, let y = state.directionY, let z = state.directionZ else { return "--" }
         return String(format: "%.2f, %.2f, %.2f", x, y, z)
-    }
-
-    private var calibrationInstruction: String {
-        switch viewModel.calibrationStep {
-        case .idle: return "Hold the rod naturally for a few seconds, then capture your idle pose."
-        case .cast: return "Perform one natural forward cast, then capture it."
-        case .reel: return "Reel naturally for a moment, then capture it."
-        case .complete: return "Motion calibration complete."
-        }
-    }
-
-    private var calibrationButtonTitle: String {
-        switch viewModel.calibrationStep {
-        case .idle: return "Capture Idle Pose"
-        case .cast: return "Capture Cast Gesture"
-        case .reel: return "Capture Reel Gesture"
-        case .complete: return "Recalibrate Motion"
-        }
     }
 }

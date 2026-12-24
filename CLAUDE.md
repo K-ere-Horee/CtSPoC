@@ -130,12 +130,20 @@ CoreMotion -> MotionManager -> RodMotionInterpreter
 
 Calibration is owned by the Rod motion layer and `Shared` motion models; World
 must remain unaware of calibration state and must never apply a calibration
-offset or reconstruct it from Euler values. Calibration captures an Idle
-`RodOrientation` reference and applies `inverse(reference) * current` every
-frame. `MotionPose` holds only raw pitch/roll/yaw; `RodOrientation` is the
+offset or reconstruct it from Euler values. Calibration captures an Idle pose;
+every frame, `RodMotionInterpreter` outputs how far the phone turned and tilted
+from it. `MotionPose` holds only raw pitch/roll/yaw; `RodOrientation` is the
 renderer-facing normalized quaternion contract; calibration preview and
 runtime consume the same corrected pipeline. Gameplay may use relative pose,
 but renderer orientation always comes from `RodState.orientation`.
+`MotionCalibrator` (Shared) ends each calibration step by recognizing the
+gesture; no step is ended by a button. CoreMotion's yaw zero changes every
+session, so Rod recenters a saved profile's yaw on "Start Fishing".
+
+World alone decides which Rod to connect to (`RodPairingPolicy` in Shared). A
+free Rod accepts any World and keeps no allowlist of its own; a Rod is
+recognized by its advertised name ("Rod 427"), not only by its Bluetooth
+identifier.
 
 The no-button casting phases are:
 
@@ -163,12 +171,11 @@ NI-driven rod positioning without a new ADR. Cast direction, power, and
 distance must never overwrite rod spatial position or orientation.
 
 World's `updateRodPose()` maintains a fixed camera-relative controller offset
-(ADR-019) and applies only the yaw component of `RodState.orientation`
-(ADR-079) — the rod root turns left/right but never tumbles on pitch/roll,
-matching how a real rod moves in an angler's hands — plus a fixed,
-sensor-independent `rodRestPitch` composed under that yaw so the rod reads as
-diagonally held rather than flat horizontal. `updateRodPose()` may update only
-that fixed offset and `RodState.orientation`; it must not read cast distance
+(ADR-019) and turns and tilts the rod exactly as far as the phone moved, read
+from `RodState.orientation` (`heading`, `tilt`), on top of a fixed
+`rodRestPitch`. Rolling the phone to reel must never move the rod (ADR-079):
+`RodPoseTracker` in Shared leaves roll out of that orientation and holds both
+values while the phone is rolled. `updateRodPose()` must not read cast distance
 or cast direction. `launchHook()`, flying simulation, and reeling own hook
 movement. Hook reset must not modify the rod root.
 

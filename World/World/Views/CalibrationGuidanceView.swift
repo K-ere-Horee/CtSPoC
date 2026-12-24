@@ -24,36 +24,26 @@ struct CalibrationGuidanceView: View {
     /// calibrate di main menu, design nya masih aneh (alias ga ngikutin bahasa design)."
     private static let panelColor = Color(red: 0.16, green: 0.12, blue: 0.09)
 
-    private var title: String {
-        guard let progress = step.guidanceProgress else { return "Calibration Complete" }
-        return "\(progress) \u{2014} \(step.guidanceName)"
-    }
-
-    private var instruction: String { step.guidanceInstruction }
-
-    private var rodButtonLabel: String? { step.rodCaptureButtonLabel }
-
     var body: some View {
         VStack(spacing: 12) {
             Image(systemName: step == .complete ? "checkmark.circle.fill" : "scope")
                 .font(.title)
                 .foregroundStyle(step == .complete ? .green : .white)
 
-            Text(title)
-                .font(.headline)
+            if let progress = step.guidanceProgress {
+                Text(progress)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+
+            Text(step.guidanceHeadline)
+                .font(.title2.bold())
                 .foregroundStyle(.white)
 
-            Text(instruction)
+            Text(step.guidanceInstruction)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.75))
                 .multilineTextAlignment(.center)
-
-            if let rodButtonLabel {
-                Text("Press \u{201C}\(rodButtonLabel)\u{201D} on your Rod")
-                    .font(.caption.bold())
-                    .foregroundStyle(.yellow)
-                    .padding(.top, 4)
-            }
         }
         .padding(24)
         .frame(maxWidth: 360)
@@ -66,43 +56,33 @@ struct CalibrationGuidanceView: View {
 /// recalibration) and `MainMenuView`'s title-screen prompt (first calibration) can present it
 /// differently without ever drifting apart in wording.
 extension CalibrationStep {
-    /// "Step N of 3", or `nil` once calibration is complete.
+    /// "Step N of 3", or `nil` when no step is running.
     var guidanceProgress: String? {
         switch self {
         case .idle: "Step 1 of 3"
         case .cast: "Step 2 of 3"
         case .reel: "Step 3 of 3"
-        case .complete: nil
+        case .notStarted, .complete: nil
         }
     }
 
-    var guidanceName: String {
+    var guidanceHeadline: String {
         switch self {
-        case .idle: "Idle Pose"
-        case .cast: "Cast Gesture"
-        case .reel: "Reel Gesture"
-        case .complete: "Calibration Complete"
+        case .notStarted: "Press \u{201C}Calibrate\u{201D} on your Rod"
+        case .idle: "Hold your Rod still"
+        case .cast: "Flick your Rod forward"
+        case .reel: "Roll your Rod 360\u{00B0}"
+        case .complete: "Your Rod is ready"
         }
     }
 
     var guidanceInstruction: String {
         switch self {
-        case .idle: "Hold your rod naturally \u{2014} the way you'd rest it while waiting for a bite."
-        case .cast: "Perform one natural forward casting motion with your rod."
-        case .reel: "Reel naturally for a moment, as if bringing in a catch."
-        case .complete: "Your rod is calibrated and ready to fish."
-        }
-    }
-
-    /// The exact label on Rod's own Calibrate button for this step — mirrors
-    /// `Rod/Rod/ContentView.swift`'s `calibrationButtonTitle` so the two can never drift apart in
-    /// what they tell the player to press.
-    var rodCaptureButtonLabel: String? {
-        switch self {
-        case .idle: "Capture Idle Pose"
-        case .cast: "Capture Cast Gesture"
-        case .reel: "Capture Reel Gesture"
-        case .complete: nil
+        case .notStarted: "Then follow three quick moves here. Your Rod buzzes after each one."
+        case .idle: "Point it at this screen, the way you\u{2019}d wait for a bite."
+        case .cast: "Pull back slightly, then flick. No buzz? Flick a little harder."
+        case .reel: "Keep turning it over, like winding a reel, until it buzzes."
+        case .complete: "You can start fishing."
         }
     }
 }

@@ -16,7 +16,7 @@ import SwiftUI
 /// No session-control button here (ADR-038): the session start/end boundary is owned entirely by
 /// Rod's own "Start Fishing"/"End Fishing" button — this screen only reflects status. Leaving is
 /// driven by `WorldViewModel` reacting to `RodState.isFishing` flipping true, not by anything
-/// tapped here. The controls this screen does own — "Forget Device" (device pairing) and "Reset
+/// tapped here. The controls this screen does own — "Change Rod" (device pairing) and "Reset
 /// Progress" (tier-unlock progression) — are both unrelated to the fishing session boundary.
 ///
 /// **Layout (title-screen redesign, supersedes ADR-081's centered stack).** The illustration is
@@ -26,8 +26,9 @@ import SwiftUI
 /// Because the real "start" action happens on Rod, the screen's primary element is a console-style
 /// prompt that tells the player what to do next on their phone (or how to get connected), not a
 /// button. "How to Play"/"Credits" are a quiet left-aligned text menu with a cream hover bar;
-/// "Forget Device"/"Reset Progress" drop to a muted footer, and Reset asks for confirmation since
-/// it erases tier progress. All type is Fredoka (`Theme`), matching the logo and the rest of the
+/// "Change Rod"/"Reset Progress" drop to a muted footer, and Reset asks for confirmation since
+/// it erases tier progress. Connection status sits apart in the top-right corner
+/// (`RodStatusBadge`). All type is Fredoka (`Theme`), matching the logo and the rest of the
 /// HUD instead of system rounded.
 ///
 /// **Credits (ADR-087).** Ownership of showing/dismissing it is purely local `@State` here (a
@@ -35,9 +36,11 @@ import SwiftUI
 /// on session/gameplay state, unlike every case that enum already models.
 struct MainMenuView: View {
     let connectionState: ConnectionState
+    let rodChoices: [NearbyRod]
     let pairedDeviceName: String?
     let hasPairedDevice: Bool
     let calibrationStep: CalibrationStep
+    let onChooseRod: (NearbyRod) -> Void
     let onForgetDevice: () -> Void
     let onResetProgression: () -> Void
     let onRetryConnection: () -> Void
@@ -46,11 +49,11 @@ struct MainMenuView: View {
     @State private var isShowingCredits = false
     @State private var isConfirmingReset = false
 
-    fileprivate static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
-    fileprivate static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
+    static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
+    static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
     /// A deeper shade of the illustration's own teal, so the legibility gradient reads as deeper
     /// water rather than a black box laid over it.
-    private static let deepWater = Color(red: 0.05, green: 0.23, blue: 0.27)
+    static let deepWater = Color(red: 0.05, green: 0.23, blue: 0.27)
 
     private var isRodReady: Bool {
         connectionState == .ready || connectionState == .streaming
@@ -88,6 +91,11 @@ struct MainMenuView: View {
                 .frame(maxHeight: .infinity, alignment: .topLeading)
                 .padding(.leading, isCompact ? 44 : 72)
                 .padding(.vertical, isCompact ? 36 : 60)
+
+                RodStatusBadge(connectionState: connectionState, rodName: pairedDeviceName, isCompact: isCompact)
+                    .padding(.trailing, isCompact ? 44 : 72)
+                    .padding(.top, isCompact ? 36 : 60)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
 
                 if isShowingCredits {
                     CreditsView(onBack: { isShowingCredits = false })
@@ -138,9 +146,8 @@ struct MainMenuView: View {
     /// the link is down. The headline is always an action, never a status.
     private func prompt(isCompact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                statusIndicator
-                Text(statusLabel)
+            if let calibrationLabel {
+                Text(calibrationLabel)
                     .font(.fredoka(isCompact ? 15 : 17))
                     .foregroundStyle(Self.cream.opacity(0.9))
             }
@@ -158,7 +165,10 @@ struct MainMenuView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if !isRodReady {
+            if !rodChoices.isEmpty {
+                RodPickerView(rods: rodChoices, onChoose: onChooseRod)
+                    .padding(.top, 8)
+            } else if !isRodReady {
                 Button("Retry Connection", action: onRetryConnection)
                     .buttonStyle(PrimaryPillButtonStyle())
                     .padding(.top, 8)
@@ -167,35 +177,14 @@ struct MainMenuView: View {
         .frame(maxWidth: isCompact ? 400 : 540, alignment: .leading)
     }
 
-    @ViewBuilder
-    private var statusIndicator: some View {
-        switch connectionState {
-        case .ready, .streaming:
-            Circle().fill(Color(red: 0.45, green: 0.85, blue: 0.5)).frame(width: 9, height: 9)
-        case .disconnected, .failed:
-            Circle().fill(Color(red: 0.95, green: 0.5, blue: 0.4)).frame(width: 9, height: 9)
-        case .idle, .searching, .connecting:
-            SearchingSpinner()
-        }
-    }
-
-    private var statusLabel: String {
-        if isCalibrating, let progress = calibrationStep.guidanceProgress {
-            return "Calibrating \u{00B7} \(progress) \u{00B7} \(calibrationStep.guidanceName)"
-        }
-        switch connectionState {
-        case .idle, .searching: return "Searching for Rod\u{2026}"
-        case .connecting: return "Connecting to Rod\u{2026}"
-        case .ready, .streaming: return "Rod connected"
-        case .disconnected: return "Rod disconnected"
-        case .failed: return "Connection failed"
-        }
+    private var calibrationLabel: String? {
+        guard isCalibrating, let progress = calibrationStep.guidanceProgress else { return nil }
+        return "Calibrating \u{00B7} \(progress)"
     }
 
     private var headline: String {
-        if isCalibrating, let button = calibrationStep.rodCaptureButtonLabel {
-            return "Press \u{201C}\(button)\u{201D} on your Rod"
-        }
+        if isCalibrating { return calibrationStep.guidanceHeadline }
+        if !rodChoices.isEmpty { return "Which Rod is yours?" }
         switch connectionState {
         case .idle, .searching: return "Open the Rod app on your iPhone"
         case .connecting: return "Linking up with your Rod"
@@ -207,8 +196,11 @@ struct MainMenuView: View {
 
     private var hint: String? {
         if isCalibrating { return calibrationStep.guidanceInstruction }
+        if !rodChoices.isEmpty {
+            return "Pick the number shown on your iPhone. Not listed? Open the Rod app on it."
+        }
         switch connectionState {
-        case .idle, .searching: return "Keep it nearby with Bluetooth on."
+        case .idle, .searching: return "It connects by itself. Keep it nearby with Bluetooth on."
         case .connecting, .ready, .streaming: return nil
         case .disconnected: return "It should reconnect on its own. If it doesn\u{2019}t, retry below."
         case .failed: return "Check that Bluetooth is on for both devices, then retry."
@@ -230,9 +222,7 @@ struct MainMenuView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             if hasPairedDevice {
-                Text("Paired with \(pairedDeviceName ?? "Rod")")
-                    .foregroundStyle(Self.cream.opacity(0.85))
-                Button("Forget Device", role: .destructive, action: onForgetDevice)
+                Button("Change Rod", action: onForgetDevice)
                     .buttonStyle(FooterLinkButtonStyle())
                 Text("\u{00B7}").foregroundStyle(Self.cream.opacity(0.4))
             }
@@ -276,20 +266,6 @@ private struct MenuItem: View {
     }
 }
 
-/// The single filled button on the screen, used only for the connection-recovery action — when
-/// it's visible it's the one thing the player can do on this Mac to make progress.
-private struct PrimaryPillButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.fredokaBold(17))
-            .foregroundStyle(MainMenuView.ink)
-            .padding(.horizontal, 22)
-            .padding(.vertical, 10)
-            .background(MainMenuView.cream, in: Capsule())
-            .opacity(configuration.isPressed ? 0.8 : 1)
-    }
-}
-
 /// Low-emphasis destructive links for the footer: muted until hovered, so rare actions stay
 /// findable without shouting red on the title screen.
 private struct FooterLinkButtonStyle: ButtonStyle {
@@ -311,25 +287,5 @@ private struct FooterLinkButtonStyle: ButtonStyle {
                 .underline(isHovered)
                 .onHover { isHovered = $0 }
         }
-    }
-}
-
-/// Small arc spinner for the searching/connecting states. Drawn by hand (not `ProgressView`) so it
-/// takes the menu's cream color at the label's size, and stays still under Reduce Motion.
-private struct SearchingSpinner: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isSpinning = false
-
-    var body: some View {
-        Circle()
-            .trim(from: 0, to: 0.7)
-            .stroke(MainMenuView.cream, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-            .frame(width: 11, height: 11)
-            .rotationEffect(.degrees(isSpinning ? 360 : 0))
-            .animation(
-                reduceMotion ? nil : .linear(duration: 0.9).repeatForever(autoreverses: false),
-                value: isSpinning
-            )
-            .onAppear { isSpinning = true }
     }
 }

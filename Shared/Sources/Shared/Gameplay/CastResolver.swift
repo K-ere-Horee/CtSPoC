@@ -120,9 +120,8 @@ public struct CastResolver: Sendable {
     }
 
     public func resolve(_ snapshot: CastSnapshot) -> CastSolution {
-        let forward = snapshot.orientation.act(.forward)
-        var horizontal = CastVector3(x: forward.x, y: 0, z: forward.z).normalized()
-        if horizontal.length == 0 { horizontal = .forward }
+        let heading = Float(snapshot.orientation.heading)
+        let horizontal = CastVector3(x: -sin(heading), y: 0, z: -cos(heading))
 
         // Timing-meter curve (ADR-057): power oscillates continuously between 0 and 1 for as long
         // as the backswing is held, instead of ramping up and capping. `(1 - cos(t)) / 2` starts at
@@ -136,26 +135,4 @@ public struct CastResolver: Sendable {
 
         return CastSolution(direction: horizontal, power: normalizedPower, launchAngle: launchAngle)
     }
-}
-
-public extension RodOrientation {
-    func act(_ vector: CastVector3) -> CastVector3 {
-        let qVector = CastVector3(x: Float(x), y: Float(y), z: Float(z))
-        let uv = cross(qVector, vector)
-        let uuv = cross(qVector, uv)
-        let scale = Float(2 * w)
-        return CastVector3(
-            x: vector.x + (scale * uv.x) + (2 * uuv.x),
-            y: vector.y + (scale * uv.y) + (2 * uuv.y),
-            z: vector.z + (scale * uv.z) + (2 * uuv.z)
-        )
-    }
-}
-
-private func cross(_ lhs: CastVector3, _ rhs: CastVector3) -> CastVector3 {
-    CastVector3(
-        x: lhs.y * rhs.z - lhs.z * rhs.y,
-        y: lhs.z * rhs.x - lhs.x * rhs.z,
-        z: lhs.x * rhs.y - lhs.y * rhs.x
-    )
 }
