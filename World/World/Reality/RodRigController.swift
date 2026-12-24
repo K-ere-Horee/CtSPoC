@@ -98,22 +98,42 @@ struct RodRigController {
     private static let bendSmoothing: Double = 0.25
 
     let root: Entity
-    /// World-space marker pinned to the Tip joint's head (zero offset, unlike the line's
-    /// tail-offset attach point) — used by gameplay to launch the hook from the rod's actual tip
-    /// rather than duplicating the skeletal-pin math at the call site.
-    let tipEntity: Entity?
 
-    /// True world-space position of the rod's rendered end (the Tip bone's TAIL, `tipTailOffset`
-    /// further out than `tipEntity` itself) — the same point `rod_line.usdz` attaches to (ADR-110).
-    /// `tipEntity` is left at the head and untouched (`launchHook`'s cast origin/distance tuning
-    /// already accounts for it through many prior ADRs); this is a second, distinct read for
-    /// anything that needs the *actual* visual rod end, like the fishing-line rope's anchor.
-    var tipEndPosition: SIMD3<Float>? {
-        guard let tipEntity else { return nil }
-        let head = tipEntity.position(relativeTo: nil)
-        let rotation = tipEntity.orientation(relativeTo: nil)
-        return head + rotation.act(Self.tipTailOffset)
+    /// World-space position of the Tip joint's head, where casts launch from.
+    var tipPosition: SIMD3<Float>? { tipWorldPosition(offset: .zero) }
+
+    /// World-space position of the rod's rendered end (the Tip bone's TAIL, `tipTailOffset` further
+    /// out than `tipPosition`), where the fishing line is tied (ADR-110). Kept separate because the
+    /// cast distances are tuned for launching from the head.
+    var tipEndPosition: SIMD3<Float>? { tipWorldPosition(offset: Self.tipTailOffset) }
+
+    /// Computed from the joints rather than read off an entity pinned to the Tip joint: RealityKit
+    /// drops a pin attachment for good once the rod is disabled, which the catch cutscene does, and
+    /// the pinned entity then sits at the handle for the rest of the session.
+    private func tipWorldPosition(offset: SIMD3<Float>) -> SIMD3<Float>? {
+        guard let rodModel, let tip = tipJointMatrix(in: rodModel) else { return nil }
+        let position = tip * SIMD4<Float>(offset, 1)
+        return rodModel.convert(position: [position.x, position.y, position.z], to: nil)
     }
+
+    private var tipWorldOrientation: simd_quatf? {
+        guard let rodModel, let tip = tipJointMatrix(in: rodModel) else { return nil }
+        return rodModel.orientation(relativeTo: nil) * simd_quatf(tip)
+    }
+
+    /// The Tip joint in `rodModel`'s space. `rodBones` is a single parent-to-child chain ending at
+    /// the tip, so multiplying the local transforms in order gives it.
+    private func tipJointMatrix(in rodModel: ModelEntity) -> simd_float4x4? {
+        let jointNames = rodModel.jointNames
+        let transforms = rodModel.jointTransforms
+        var matrix = matrix_identity_float4x4
+        for bone in Self.rodBones {
+            guard let index = jointNames.firstIndex(of: bone.jointPath), index < transforms.count else { return nil }
+            matrix *= transforms[index].matrix
+        }
+        return matrix
+    }
+
     private let rodModel: ModelEntity?
     private let lineModel: ModelEntity?
     /// Placeholder reel visual — `rod_main.usdz` has exactly one mesh (the rod blank itself,
@@ -161,8 +181,8 @@ struct RodRigController {
                 // quaternion (both are Blender exports with `upAxis = "Z"`; RealityKit's importer
                 // bakes the Z-up -> Y-up correction into each loaded root's own local transform
                 // rather than into the underlying geometry/skeleton data). The rod's own pins
-                // already resolve this correctly in world space — proven by `tipEntity`/the debug
-                // markers, which are freshly-created identity-transform entities with no import
+                // already resolve this correctly in world space — proven by debug
+                // markers, which were freshly-created identity-transform entities with no import
                 // baggage of their own, landing exactly on the visual tip once attached. `line`,
                 // attached to that same already-correct pin, was carrying its OWN copy of the same
                 // correction as `attach(to:)`'s standard reparent semantics preserve a child's
@@ -171,29 +191,6 @@ struct RodRigController {
                 // makes it behave exactly like the (correctly-behaving) marker entities.
                 line.transform = Transform(scale: .one, rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), translation: .zero)
             }
-        }
-
-        var tipEntity: Entity?
-        if let rodModel {
-            let marker = Entity()
-            marker.name = "Tip"
-            let tipMarkerPin = rodModel.pins.set(
-                named: "TipMarkerPin",
-                skeletalJointName: tipJointPath,
-                position: .zero
-            )
-            marker.attach(to: tipMarkerPin)
-            // ADR-114: `attach(to: pin)` alone does not add this entity to the scene hierarchy —
-            // confirmed by a live `[ADR-113]` log showing `tipEntity.position(relativeTo: nil)`
-            // reading exactly (0,0,0), completely disconnected from the rig root's real position,
-            // while the sibling `debugHead`/`debugTail`/`debugEnd` markers (which additionally call
-            // `root.addChild(...)`) render and resolve correctly. Without this, `tipEntity` has no
-            // parent chain for `position`/`orientation(relativeTo: nil)` to walk up, so it silently
-            // falls back to reading as if it sat at the scene's absolute origin with identity
-            // rotation — exactly what the log showed. `tipEntity` itself has no mesh, so this was
-            // never visually apparent the way a missing `addChild` on a rendered marker would be.
-            root.addChild(marker)
-            tipEntity = marker
         }
 
         var reelEntity: Entity?
@@ -216,7 +213,6 @@ struct RodRigController {
 
         return RodRigController(
             root: root,
-            tipEntity: tipEntity,
             rodModel: rodModel,
             lineModel: lineModel,
             reelEntity: reelEntity
@@ -271,7 +267,7 @@ struct RodRigController {
         let jointNames = lineModel.jointNames
         guard !jointNames.isEmpty else { return }
 
-        let tipWorldOrientation = tipEntity?.orientation(relativeTo: nil) ?? simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        let tipWorldOrientation = self.tipWorldOrientation ?? simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         let sagAxis = tipWorldOrientation.inverse.act(SIMD3<Float>(1, 0, 0))
 
         let slack = max(0, min(1, 1 - tension))
