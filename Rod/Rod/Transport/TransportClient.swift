@@ -50,17 +50,11 @@ final class TransportClient: NSObject, TransportProtocol {
     private var wantsToAdvertise = false
     private var isServiceAdded = false
     private var reliableSendQueue: [QueuedSend] = []
-    private let pairedCentralStore = PairedCentralStore()
+
+    /// The name this Rod advertises, also shown on its own screen.
+    let rodName = RodName.displayName(for: RodNumberStore.load())
 
     var isConnected: Bool { subscribedCentral != nil }
-
-    /// The World this peripheral is paired with, if a central has ever subscribed — `nil` means
-    /// "not paired yet, will pair with the next central that subscribes." `CBCentral` exposes no
-    /// display name (unlike `CBPeripheral` on World's side), so only a short identifier is shown.
-    var hasPairedDevice: Bool { pairedCentralStore.identifier != nil }
-    var pairedDeviceShortID: String? {
-        pairedCentralStore.identifier.map { String($0.uuidString.prefix(8)) }
-    }
 
     var onMessage: ((NetworkMessage) -> Void)?
     var onStateChange: ((ConnectionState) -> Void)?
@@ -85,22 +79,14 @@ final class TransportClient: NSObject, TransportProtocol {
     func disconnect() {
         wantsToAdvertise = false
         peripheralManager.stopAdvertising()
-        failAllQueuedSends(with: ClientError.notConnected)
-        subscribedCentral = nil
-        inboundReassembler.reset()
+        dropCentral()
         onStateChange?(.disconnected)
     }
 
-    /// Clears the saved pairing (see `PairedCentralStore`) so the next central to subscribe pairs
-    /// fresh — the same first-run behavior as before any pairing existed. Advertising keeps
-    /// running (never stopped here), matching the existing reconnect behavior in
-    /// `didUnsubscribeFrom`, so a new Mac can pair immediately without restarting the app.
-    func forgetPairedDevice() {
-        pairedCentralStore.clear()
+    private func dropCentral() {
         failAllQueuedSends(with: ClientError.notConnected)
         subscribedCentral = nil
         inboundReassembler.reset()
-        onStateChange?(.disconnected)
     }
 
     func send(_ message: NetworkMessage) async throws {
@@ -137,7 +123,7 @@ final class TransportClient: NSObject, TransportProtocol {
         guard !peripheralManager.isAdvertising else { return }
         peripheralManager.startAdvertising([
             CBAdvertisementDataServiceUUIDsKey: [serviceUUID],
-            CBAdvertisementDataLocalNameKey: "Rod"
+            CBAdvertisementDataLocalNameKey: rodName
         ])
     }
 
@@ -150,9 +136,8 @@ final class TransportClient: NSObject, TransportProtocol {
         return max(BLEFraming.headerSize + 1, central.maximumUpdateValueLength)
     }
 
-    /// Restricts every notify/indicate send to the paired central specifically (`nil` would mean
-    /// "every subscribed central," which would leak state/events to an unpaired Mac that happened
-    /// to subscribe even though the app never treats it as connected — see `didSubscribeTo`).
+    /// Restricts every notify/indicate send to the connected World (`nil` would mean "every
+    /// subscribed central," including a second Mac this Rod turned away — see `didSubscribeTo`).
     private var sendTargets: [CBCentral]? {
         subscribedCentral.map { [$0] }
     }
@@ -240,9 +225,12 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
         #endif
         switch peripheral.state {
         case .poweredOn:
+            if wantsToAdvertise { onStateChange?(.searching) }
             setUpServiceIfNeeded()
             startAdvertisingIfPossible()
         case .poweredOff, .unauthorized, .unsupported:
+            // CoreBluetooth drops the central here without calling `didUnsubscribeFrom`.
+            dropCentral()
             onStateChange?(.failed)
         default:
             break
@@ -273,14 +261,12 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == stateUUID else { return }
-        // Once a device is paired, ignore any other central subscribing — several Rods/Worlds can
-        // be in range of each other in the same room. The central is still subscribed at the BLE
-        // protocol level (harmless; CoreBluetooth has no "reject a subscription" API), but
-        // `subscribedCentral` never becomes it, so `isConnected`/`sendTargets` both stay pointed
-        // at the paired central only and this Mac never receives state/events.
-        if let pairedID = pairedCentralStore.identifier, central.identifier != pairedID {
+        // World chooses the Rod (`RodPairingPolicy`); a free Rod accepts whichever World connects.
+        // Keeping a second allowlist here used to leave the two sides disagreeing: World showed
+        // "connected" while Rod silently ignored it. Only a Rod already in use turns a Mac away.
+        if let subscribedCentral, central.identifier != subscribedCentral.identifier {
             #if DEBUG
-            print("[CLIENT] Ignoring unpaired central: \(central.identifier)")
+            print("[CLIENT] Busy, ignoring central: \(central.identifier)")
             #endif
             return
         }
@@ -288,9 +274,8 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
         print("[CLIENT] Central subscribed: \(central.identifier)")
         #endif
         subscribedCentral = central
-        if pairedCentralStore.identifier == nil {
-            pairedCentralStore.save(identifier: central.identifier)
-        }
+        // Hidden from other Macs until this one lets go.
+        peripheralManager.stopAdvertising()
         onStateChange?(.ready)
     }
 
@@ -299,13 +284,9 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
         #if DEBUG
         print("[CLIENT] Central unsubscribed: \(central.identifier)")
         #endif
-        failAllQueuedSends(with: ClientError.notConnected)
-        subscribedCentral = nil
-        inboundReassembler.reset()
+        dropCentral()
         onStateChange?(.disconnected)
-        // Advertising is left running (never stopped here) so a peer that comes back into range
-        // reconnects automatically — matches the previous MPC behavior of leaving the
-        // browser/advertiser active continuously after the initial `connect()` call.
+        startAdvertisingIfPossible()
     }
 
     func peripheralManagerIsReady(toUpdateSubscribers peripheral: CBPeripheralManager) {

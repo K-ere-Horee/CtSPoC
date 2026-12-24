@@ -49,6 +49,10 @@ final class FishingHaptics {
         self.config = config
     }
 
+    func calibrationAdvanced(to step: CalibrationStep) {
+        step == .complete ? haptics.catchFish() : haptics.reelTick()
+    }
+
     private func parameters(for band: FightBand) -> (interval: TimeInterval, intensity: Float, sharpness: Float) {
         switch band {
         case .low:

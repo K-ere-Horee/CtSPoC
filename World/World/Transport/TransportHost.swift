@@ -36,8 +36,15 @@ final class TransportHost: NSObject, TransportProtocol {
     private let reliableOutUUID = CBUUID(string: SessionConfiguration.bleReliableOutCharacteristicUUID)
     private let commandUUID = CBUUID(string: SessionConfiguration.bleCommandCharacteristicUUID)
 
+    /// How long a Rod has to go from "connecting" to actually sending data.
+    private static let connectionTimeout: Duration = .seconds(8)
+
     private var centralManager: CBCentralManager!
     private var rodPeripheral: CBPeripheral?
+    private var rodName: String?
+    private let discovery = RodDiscovery()
+    private var allowsAutomaticPairing = true
+    private var connectionTimeoutTask: Task<Void, Never>?
     private var commandCharacteristic: CBCharacteristic?
     private let pairedDeviceStore = PairedDeviceStore()
 
@@ -53,13 +60,14 @@ final class TransportHost: NSObject, TransportProtocol {
 
     var isConnected: Bool { commandCharacteristic != nil }
 
-    /// The Rod this host is paired with, if a first successful connection has ever completed —
-    /// `nil` means "not paired yet, will pair with the next Rod discovered."
+    /// The Rod this host last played with — `nil` means "not paired yet."
     var pairedDeviceName: String? { pairedDeviceStore.name }
     var hasPairedDevice: Bool { pairedDeviceStore.identifier != nil }
 
     var onMessage: ((NetworkMessage) -> Void)?
     var onStateChange: ((ConnectionState) -> Void)?
+    /// The Rods the player has to pick from; empty whenever World can decide on its own.
+    var onRodChoicesChange: (([NearbyRod]) -> Void)?
 
     override init() {
         super.init()
@@ -80,7 +88,7 @@ final class TransportHost: NSObject, TransportProtocol {
 
     func disconnect() {
         wantsToScan = false
-        centralManager.stopScan()
+        stopScanning()
         if let rodPeripheral {
             centralManager.cancelPeripheralConnection(rodPeripheral)
         }
@@ -88,18 +96,22 @@ final class TransportHost: NSObject, TransportProtocol {
         onStateChange?(.disconnected)
     }
 
-    /// Clears the saved pairing (see `PairedDeviceStore`) and drops any current connection, so the
-    /// next scan pairs fresh with whichever Rod is discovered first — the same first-run behavior
-    /// as before any pairing existed. Does not touch `wantsToScan`, so if a session was already
-    /// active it immediately starts looking for a new device instead of going idle.
+    /// Drops the current Rod and lets the player pick from the ones nearby. Does not touch
+    /// `wantsToScan`, so if a session was already active it immediately starts looking.
     func forgetPairedDevice() {
         if let rodPeripheral {
             centralManager.cancelPeripheralConnection(rodPeripheral)
         }
         tearDownConnection()
         pairedDeviceStore.clear()
+        allowsAutomaticPairing = false
         onStateChange?(.searching)
         startScanningIfPossible()
+    }
+
+    func connect(toRod id: UUID) {
+        guard rodPeripheral == nil, let choice = discovery.entry(for: id) else { return }
+        connect(to: choice.peripheral, name: choice.rod.name)
     }
 
     func send(_ message: NetworkMessage) async throws {
@@ -112,34 +124,74 @@ final class TransportHost: NSObject, TransportProtocol {
 
     // MARK: - Scanning / connection lifecycle
 
-    /// If a device is already paired (`PairedDeviceStore`), tries `retrievePeripherals
-    /// (withIdentifiers:)` first — CoreBluetooth can hand back a known peripheral directly without
-    /// a fresh scan if the system still recognizes it (e.g. still bonded/recently seen). Falls
-    /// back to scanning otherwise; `didDiscover` below still only accepts a match for the paired
-    /// identifier once one exists, so an unrelated Rod nearby can't get connected instead.
+    /// Always scans, even for a known Rod: a saved identifier may be stale, and connecting to it
+    /// blindly would wait on a phone that never answers while the real one advertises nearby.
     private func startScanningIfPossible() {
         guard wantsToScan, centralManager.state == .poweredOn, rodPeripheral == nil else { return }
-
-        if let pairedID = pairedDeviceStore.identifier,
-           let known = centralManager.retrievePeripherals(withIdentifiers: [pairedID]).first {
-            connect(to: known)
-            return
-        }
+        stopScanning()
         centralManager.scanForPeripherals(withServices: [serviceUUID])
+        discovery.begin { [weak self] in self?.evaluateDiscoveredRods() }
     }
 
-    private func connect(to peripheral: CBPeripheral) {
+    private func stopScanning() {
+        if centralManager.state == .poweredOn { centralManager.stopScan() }
+        discovery.reset()
+        onRodChoicesChange?([])
+    }
+
+    private func evaluateDiscoveredRods() {
+        guard rodPeripheral == nil else { return }
+        switch discovery.decide(known: pairedDeviceStore.rod, allowsAutomaticPairing: allowsAutomaticPairing) {
+        case .wait: break
+        case .connect(let rod): connect(toRod: rod.id)
+        case .askPlayer: onRodChoicesChange?(discovery.rods)
+        }
+    }
+
+    private func connect(to peripheral: CBPeripheral, name: String) {
+        stopScanning()
         rodPeripheral = peripheral
+        rodName = name
         peripheral.delegate = self
-        centralManager.stopScan()
         onStateChange?(.connecting)
         centralManager.connect(peripheral)
+        connectionTimeoutTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.connectionTimeout)
+            guard !Task.isCancelled else { return }
+            self?.abandonConnectionAttempt()
+        }
+    }
+
+    /// The Rod went out of range or is busy with another Mac.
+    private func abandonConnectionAttempt() {
+        guard let rodPeripheral else { return }
+        #if DEBUG
+        print("[HOST] No data from \(rodPeripheral.identifier), scanning again")
+        #endif
+        centralManager.cancelPeripheralConnection(rodPeripheral)
+        tearDownConnection()
+        onStateChange?(.searching)
+        startScanningIfPossible()
+    }
+
+    /// Called on the first message from a Rod. Only data proves the Rod accepted this Mac, so this
+    /// is what ends the connection attempt and saves the pairing.
+    private func confirmConnection(to peripheral: CBPeripheral) {
+        guard connectionTimeoutTask != nil else { return }
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
+        allowsAutomaticPairing = true
+        pairedDeviceStore.save(identifier: peripheral.identifier, name: rodName)
     }
 
     private func tearDownConnection() {
         failAllQueuedSends(with: HostError.noConnectedPeripheral)
+        connectionTimeoutTask?.cancel()
+        connectionTimeoutTask = nil
         commandCharacteristic = nil
+        rodPeripheral?.delegate = nil
         rodPeripheral = nil
+        rodName = nil
         isStateSubscribed = false
         isReliableInSubscribed = false
         stateReassembler.reset()
@@ -207,8 +259,12 @@ extension TransportHost: @preconcurrency CBCentralManagerDelegate {
         #endif
         switch central.state {
         case .poweredOn:
+            if wantsToScan { onStateChange?(.searching) }
             startScanningIfPossible()
         case .poweredOff, .unauthorized, .unsupported:
+            // CoreBluetooth drops every peripheral here without calling `didDisconnectPeripheral`.
+            stopScanning()
+            tearDownConnection()
             onStateChange?(.failed)
         default:
             break
@@ -217,19 +273,12 @@ extension TransportHost: @preconcurrency CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         guard rodPeripheral == nil else { return }
-        // Once a device is paired, ignore every other Rod advertising the same service — several
-        // Rods/Worlds can be in range of each other in the same room, and without this filter
-        // World would happily connect to whichever one it discovered first.
-        if let pairedID = pairedDeviceStore.identifier, peripheral.identifier != pairedID {
-            #if DEBUG
-            print("[HOST] Ignoring unpaired peripheral: \(peripheral.identifier)")
-            #endif
-            return
-        }
+        let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? peripheral.name ?? "Rod"
         #if DEBUG
-        print("[HOST] Discovered peripheral: \(peripheral.identifier)")
+        print("[HOST] Discovered \(name): \(peripheral.identifier)")
         #endif
-        connect(to: peripheral)
+        discovery.record(peripheral, name: name)
+        evaluateDiscoveredRods()
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
@@ -244,6 +293,7 @@ extension TransportHost: @preconcurrency CBCentralManagerDelegate {
         print("========== CONNECT FAILED ==========")
         if let error { print(error) }
         #endif
+        guard peripheral.identifier == rodPeripheral?.identifier else { return }
         tearDownConnection()
         onStateChange?(.disconnected)
         startScanningIfPossible()
@@ -253,6 +303,8 @@ extension TransportHost: @preconcurrency CBCentralManagerDelegate {
         #if DEBUG
         print("[HOST] Disconnected: \(peripheral.identifier)")
         #endif
+        // A late callback for a Rod World already let go of must not tear down its successor.
+        guard peripheral.identifier == rodPeripheral?.identifier else { return }
         tearDownConnection()
         onStateChange?(.disconnected)
         // Scanning is restarted (never left permanently stopped here) so a peer that comes back
@@ -298,12 +350,6 @@ extension TransportHost: @preconcurrency CBPeripheralDelegate {
         if characteristic.uuid == stateUUID { isStateSubscribed = true }
         if characteristic.uuid == reliableOutUUID { isReliableInSubscribed = true }
         if isStateSubscribed, isReliableInSubscribed, commandCharacteristic != nil {
-            // First full success ever pairs World to this specific Rod (see `PairedDeviceStore`);
-            // once paired, `didDiscover` above won't connect to a different one anyway, so this is
-            // a no-op confirming the same identifier on every later reconnect.
-            if pairedDeviceStore.identifier == nil {
-                pairedDeviceStore.save(identifier: peripheral.identifier, name: peripheral.name)
-            }
             onStateChange?(.ready)
         }
     }
@@ -324,6 +370,7 @@ extension TransportHost: @preconcurrency CBPeripheralDelegate {
         for messageData in messages {
             do {
                 let message = try decoder.decode(NetworkMessage.self, from: messageData)
+                confirmConnection(to: peripheral)
                 onMessage?(message)
             } catch {
                 // Was a silent `try?` — a schema mismatch (e.g. only one of Rod/World rebuilt

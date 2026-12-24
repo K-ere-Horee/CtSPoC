@@ -40,6 +40,8 @@ final class WorldViewModel: ObservableObject {
     @Published private(set) var screen: Screen = .loading
     @Published private(set) var rodState = RodState()
     @Published private(set) var connectionState: ConnectionState = .idle
+    /// Rods the player has to choose between on the Main Menu; empty when World picks by itself.
+    @Published private(set) var rodChoices: [NearbyRod] = []
     @Published private(set) var hookPhase: HookPhase = .idle
     /// True through the rise/freeze/settle cutscene phases (see `catchCutsceneRiseDuration` etc.)
     /// right after a catch resolves, before `ResultView` appears (ADR-045/047). `hookPhase` is
@@ -167,7 +169,7 @@ final class WorldViewModel: ObservableObject {
     /// constant, not a live basis vector). 135° total, so ±67.5° either side of straight ahead.
     /// Originally a compensating clamp for an unreliable tip-position-derived aim (see
     /// `CHECKPOINT.md`'s history) — kept as a safety bound now that `launchHook(solution:)` derives
-    /// cast direction directly from `rodYawAngle(from:)` (ADR-080), the same reliable source
+    /// cast direction directly from `RodState.orientation.heading` (ADR-080), the same source
     /// `updateRodPose()` uses for the rod's own visual rotation, so a player swinging the rod hard
     /// to one side can't cast directly backward past the camera's own field of view.
     private let castConeHalfAngle: Float = 135 * .pi / 180 / 2
@@ -481,6 +483,12 @@ final class WorldViewModel: ObservableObject {
                 Task { await self.send(.caughtSpecies(self.fishFight.caughtSpeciesIDs)) }
             }
         }
+        transport.onRodChoicesChange = { [weak self] rods in
+            Task { @MainActor in
+                guard let self, self.rodChoices != rods else { return }
+                self.rodChoices = rods
+            }
+        }
         transport.onMessage = { [weak self] message in
             Task { @MainActor in self?.handle(message) }
         }
@@ -530,10 +538,13 @@ final class WorldViewModel: ObservableObject {
     var pairedDeviceName: String? { transport.pairedDeviceName }
     var hasPairedDevice: Bool { transport.hasPairedDevice }
 
-    /// Clears the saved pairing so the next Rod discovered becomes the new paired device — the
-    /// player's way to re-pair with a different phone without reinstalling or clearing app data.
+    /// Lets go of the current Rod and offers the ones nearby instead (`rodChoices`).
     func forgetPairedDevice() {
         transport.forgetPairedDevice()
+    }
+
+    func connect(to rod: NearbyRod) {
+        transport.connect(toRod: rod.id)
     }
 
     /// Resets tier-unlock progression back to Level 1 — the player's way to replay the unlock
@@ -898,7 +909,7 @@ final class WorldViewModel: ObservableObject {
     }
 
     private func tick(deltaTime: Float) {
-        updateRodPose()
+        updateRodPose(deltaTime: deltaTime)
         updateCameraFollow()
         rodRig?.applyLineTension(isShowingCatchCutscene ? catchCutsceneLineTension : lineTension(for: hookPhase))
         rodRig?.applyReelSpin(reelSpeed: rodState.reelSpeed, isReeling: rodState.action == .reeling, deltaTime: deltaTime)
@@ -1148,64 +1159,40 @@ final class WorldViewModel: ObservableObject {
     /// fixed camera-relative offset (`dockAnchorPosition`) — Nearby Interaction distance/direction
     /// must never move it, only the hook receives cast trajectory.
     ///
-    /// **Rotation is yaw-only, plus a fixed diagonal rest tilt (ADR-079).** `RodState.orientation`
-    /// is the full pitch/roll/yaw quaternion, already corrected by the Rod/Shared calibration
-    /// pipeline — but applying it wholesale made the rod visibly tumble/spin as the player tilted
-    /// the phone mid-reel, not the "turns left/right in your hands" motion a real fishing rod has.
-    /// Only the yaw component (rotation about world-up) is derived from live sensor data; pitch/roll
-    /// are dropped from the root's rotation entirely. World still must not *reconstruct* yaw from
-    /// raw Euler angles — `yawOnly(from:)` derives it from the same corrected `RodState.orientation`
-    /// quaternion, just projected down to one axis, so calibration correctness is preserved.
-    /// `rodRestPitch` is then composed on top — a constant, sensor-independent tilt (about the rod's
-    /// own local right axis, applied *before* yaw so it rotates along with the player's turn) so the
-    /// rod reads as diagonally held (tip raised) rather than flat horizontal, matching how a rod is
-    /// actually held. Raw `pitch`/`roll` remain available for the rod rig's own secondary bend
-    /// visualization (`RodRigController.applyBend`), a per-bone flex effect independent of the
-    /// root's rotation.
-    private func updateRodPose() {
+    /// The rod turns and tilts exactly as far as the phone did (`RodState.orientation`), on top of
+    /// a fixed `rodRestPitch`. ADR-079 had dropped tilt because the rod spun along while the player
+    /// rolled the phone to reel, but that also hid every pull back and flick. `RodPoseTracker`
+    /// leaves rolling out of the orientation, so tilt can be shown again.
+    private func updateRodPose(deltaTime: Float) {
         guard let controllerEntity else { return }
 
-        controllerEntity.position = dockAnchorPosition
-        let yaw = yawOnly(from: rodState.orientation)
-        let restTilt = simd_quatf(angle: rodRestPitch, axis: [1, 0, 0])
-        controllerEntity.orientation = yaw * restTilt
+        // Rod sends fewer states per second than World draws frames; easing hides the steps.
+        let blend = 1 - exp(-rodFollowRate * deltaTime)
+        displayedRodHeading += (Float(rodState.orientation.heading) - displayedRodHeading) * blend
+        displayedRodTilt += (Float(rodState.orientation.tilt) - displayedRodTilt) * blend
 
-        rodRig?.applyBend(pitch: rodState.pitch, roll: rodState.roll)
+        controllerEntity.position = dockAnchorPosition
+        controllerEntity.orientation = rodRotation(heading: displayedRodHeading, tilt: displayedRodTilt)
+
+        rodRig?.applyBend(pitch: Double(displayedRodTilt), roll: 0)
+    }
+
+    private func rodRotation(heading: Float, tilt: Float) -> simd_quatf {
+        let elevation = min(rodElevationRange.upperBound, max(rodElevationRange.lowerBound, rodRestPitch + tilt))
+        return simd_quatf(angle: heading, axis: [0, 1, 0]) * simd_quatf(angle: elevation, axis: [1, 0, 0])
     }
 
     /// Fixed pitch (radians, about the rod's local right axis) giving the rod its diagonal
-    /// "tip-raised" rest angle instead of lying flat horizontal (ADR-079 follow-up). Not derived
-    /// from any live sensor data — a static art-direction offset composed under `yawOnly(from:)` in
-    /// `updateRodPose()`. Positive raises the tip; tune here if it reads as too shallow/steep.
+    /// "tip-raised" angle at the calibrated idle pose instead of lying flat horizontal (ADR-079
+    /// follow-up). A static art-direction offset; positive raises the tip.
     private let rodRestPitch: Float = .pi / 6
-
-    /// Derives the rod's live yaw heading (radians, signed: 0 = forward, + = right, - = left —
-    /// `launchHook(solution:)` clamps this same convention into `castConeHalfAngle`) from the full
-    /// calibration-corrected `RodOrientation` quaternion (ADR-079/ADR-080). Applies the quaternion
-    /// to the scene's fixed forward direction (0, 0, -1) and reads the resulting horizontal
-    /// heading, rather than decomposing the quaternion algebraically — `RodState.orientation` is
-    /// `inverse(reference) * current` (the calibration correction), a quaternion product that
-    /// doesn't cleanly separate back into independent pitch/roll/yaw terms the way raw,
-    /// pre-correction Euler angles would. This is the single source both `updateRodPose()` (the
-    /// rod's visual rotation) and `launchHook(solution:)` (cast direction, ADR-080) read from, so
-    /// the two can never disagree about which way the rod is actually pointing.
-    private func rodYawAngle(from orientation: RodOrientation) -> Float {
-        let full = simd_quatf(
-            ix: Float(orientation.x),
-            iy: Float(orientation.y),
-            iz: Float(orientation.z),
-            r: Float(orientation.w)
-        )
-        let forward = full.act(SIMD3<Float>(0, 0, -1))
-        guard simd_length(SIMD2<Float>(forward.x, forward.z)) > 0.0001 else { return 0 }
-        return -atan2(forward.x, -forward.z)
-    }
-
-    /// Reduces the rod's live yaw heading to a pure rotation about world-up (Y), so the rod root
-    /// turns left/right without tumbling (ADR-079). See `rodYawAngle(from:)` for the derivation.
-    private func yawOnly(from orientation: RodOrientation) -> simd_quatf {
-        simd_quatf(angle: rodYawAngle(from: orientation), axis: [0, 1, 0])
-    }
+    /// Keeps the tip out of the dock at one end, and at the other stops an over-the-shoulder pull
+    /// back before the rod sweeps through the camera.
+    private let rodElevationRange: ClosedRange<Float> = (-15 * .pi / 180)...(110 * .pi / 180)
+    /// 1/seconds: the rod covers most of the way to the phone's pose in about 1/30 s.
+    private let rodFollowRate: Float = 30
+    private var displayedRodHeading: Float = 0
+    private var displayedRodTilt: Float = 0
 
     private func lineTension(for phase: HookPhase) -> Float {
         switch phase {
@@ -1232,7 +1219,14 @@ final class WorldViewModel: ObservableObject {
             return
         }
 
+        // Launched from where the tip rests, not wherever the flick has it this instant: cast
+        // distances are tuned for that height.
+        let heading = Float(rodState.orientation.heading)
+        let swungOrientation = controllerEntity.orientation
+        controllerEntity.orientation = rodRotation(heading: heading, tilt: 0)
         let tipPosition = tipEntity.position(relativeTo: nil)
+        controllerEntity.orientation = swungOrientation
+
         hookEntity.isEnabled = true
         hookEntity.position = tipPosition
         hookEntity.scale = SIMD3<Float>(repeating: 1)  // ADR-075: undo any catch-cutscene scaling
@@ -1240,22 +1234,14 @@ final class WorldViewModel: ObservableObject {
         castLaunchPosition = tipPosition
         let angle = solution.launchAngle
 
-        // Cast direction follows wherever the rod is actually pointing (ADR-080): the same
-        // `rodYawAngle(from:)` that drives the rod's own visual yaw in `updateRodPose()`, not a
-        // geometric vector re-derived from the tip's rendered position. The tip-position approach
-        // this replaced (`tipPosition - controllerEntity.position`) needed an empirical 180°
-        // correction constant to become usable at all — it measured the rig's aim as landing nearly
-        // exactly opposite of forward, a symptom of reading an unreliable secondary signal instead
-        // of the one source of truth. `rodYawAngle(from:)` has no such correction because there is
-        // nothing left for it to compensate for: it's the identical calculation the visible rod
-        // itself rotates by, so "rod points left" and "hook flies left" can't disagree.
-        let rawYawAngle = rodYawAngle(from: rodState.orientation)
-        let clampedYawAngle = max(-castConeHalfAngle, min(castConeHalfAngle, rawYawAngle))
+        // Cast direction follows wherever the rod is actually pointing (ADR-080): the same heading
+        // that turns the visible rod, so "rod points left" and "hook flies left" can't disagree.
+        let clampedYawAngle = max(-castConeHalfAngle, min(castConeHalfAngle, heading))
         let horizontal = SIMD3<Float>(-sin(clampedYawAngle), 0, -cos(clampedYawAngle))
 
         // Captured pre-clamp: `debugCastLandingCoordinate` alone can't distinguish "just past the
         // cone edge" from "wildly off" once clamped, since both land at the same clamped boundary.
-        debugRawAimDegrees = rawYawAngle * 180 / .pi
+        debugRawAimDegrees = heading * 180 / .pi
         debugCorrectedAimDegrees = clampedYawAngle * 180 / .pi
 
         // ADR-116: speed at this power is linearly interpolated between `minPowerSpeed`/

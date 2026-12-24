@@ -6,13 +6,12 @@
 //
 
 import Foundation
+import Shared
 
-/// Persists the identity of the specific Rod peripheral `TransportHost` is paired with, across
-/// app launches, so World doesn't auto-connect to whichever Rod happens to be discovered first —
-/// several Rods and Worlds can be in Bluetooth range of each other in the same room. Pairing is
-/// captured automatically the first time a connection fully succeeds (no dedicated pairing UI
-/// needed); `forgetPairedDevice()` on `TransportHost` is the only way to clear it and re-pair with
-/// a different device.
+/// Remembers the Rod World last played with, across app launches, so it reconnects to that one
+/// rather than whichever Rod is discovered first — several Rods and Worlds can be in Bluetooth
+/// range of each other in the same room. Saved on every successful connection, since the same
+/// phone can come back under a new identifier.
 final class PairedDeviceStore {
 
     private static let identifierKey = "world.pairedRodIdentifier"
@@ -28,7 +27,14 @@ final class PairedDeviceStore {
         name = UserDefaults.standard.string(forKey: Self.nameKey)
     }
 
+    var rod: NearbyRod? {
+        identifier.map { NearbyRod(id: $0, name: name ?? "Rod") }
+    }
+
     func save(identifier: UUID, name: String?) {
+        // The same Rod found before its advertised name arrived; the name already known still holds.
+        let isUnnamed = identifier == self.identifier && !RodName.isUnique(name)
+        let name = isUnnamed ? self.name ?? name : name
         self.identifier = identifier
         self.name = name
         UserDefaults.standard.set(identifier.uuidString, forKey: Self.identifierKey)
