@@ -5,143 +5,169 @@
 //  Created by Calzy Akmal Indyramdhani on 19/07/26.
 //
 
+import Shared
 import SwiftUI
 
-/// Shown when `WorldViewModel.hookPhase == .result`, after a successful catch. Blocks the scene
-/// until the player presses "Start Casting" on Rod, which both dismisses this and arms the next
-/// attempt (`WorldViewModel.handle(_:)` reacts to `RodState.isCastingArmed`, ADR-061) — there's
-/// no dismiss button here, only an instruction label pointing back at Rod.
+/// Shown when `WorldViewModel.hookPhase == .result`, once the catch cutscene is over. Stays until the
+/// player presses "Start Casting" on Rod, which dismisses it and arms the next attempt (ADR-061), or
+/// "End Fishing" (ADR-038). Nothing here is a button; the last line says what to press.
 ///
-/// No "Return to Menu" here either (ADR-038) — Rod's own "End Fishing" button is now the sole way
-/// to end a session (`WorldViewModel` reacts to `RodState.isFishing` going false), so a World-side
-/// button making the same call would just get overridden back to `.playing` by the next state
-/// update while Rod still thought it was fishing.
-///
-/// ADR-102: restructured to match a supplied reference — a `scott_yeah.png` mascot overlapping the
-/// leading edge of a "You caught an **{species}**" message card, a green "Press Start Casting"
-/// pill below it (still just a label, not a real button — nothing here is interactive, see above),
-/// and the previous catch stats (weight/length/stars/coins/"NEW RECORD") kept in their own card
-/// beneath the greeting rather than dropped, per "tambahin aja yang details tadi" (just add the
-/// previous details back in). Both cards share the dark-brown + white-border language the rest of
-/// the HUD uses (`CastMeterView`'s track, `LastCatchStatBoxView`, `CatchCutsceneView`'s title
-/// card, ADR-100/101).
+/// The catch itself is the picture: it keeps hanging on the line on the right (`HookedFishScene.camera`
+/// makes room for this column), so there is no scrim and no card over it. The column on the left uses
+/// the Main Menu's own treatment: cream Fredoka on a gradient of deeper water.
 struct ResultView: View {
     let result: FishCatchResult
+    /// Where the player stands with this species. `nil` for a catch that isn't in the fish log.
+    let progress: SpeciesProgressEntry?
 
-    private static let panelColor = Color(red: 0.16, green: 0.12, blue: 0.09)
-    private static let ctaColor = Color(red: 0.2, green: 0.78, blue: 0.35)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isShown = false
+
+    private static let cream = MainMenuView.cream
+    private static let amber = Color(red: 1, green: 0.80, blue: 0.36)
 
     var body: some View {
-        ZStack {
-            Color.black.opacity(0.45)
-                .ignoresSafeArea()
+        GeometryReader { proxy in
+            let isCompact = proxy.size.height < 700
 
-            VStack(spacing: 20) {
-                greeting
-                statsCard
+            VStack(alignment: .leading, spacing: 0) {
+                bundleImage("scott_yeah")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: isCompact ? 120 : 190)
+                    // Optical alignment: the drawing has empty margins of its own.
+                    .padding(.leading, isCompact ? -8 : -12)
+                    .accessibilityHidden(true)
 
-                Text("Press 'Start Casting' on your Rod to fish again!")
-                    .font(.headline.bold())
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 32)
-                    .padding(.vertical, 14)
-                    .background(Self.panelColor, in: RoundedRectangle(cornerRadius: 24))
-                    .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white, lineWidth: 2))
-            }
-            .frame(maxWidth: 380)
-        }
-    }
+                Text(result.speciesName)
+                    .font(.fredokaBold(isCompact ? 40 : 60))
+                    .foregroundStyle(Self.cream)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.7)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, isCompact ? 8 : 14)
 
-    /// Mascot overlapping the leading edge of the message card — `scott_yeah.png` is drawn last
-    /// (on top) and offset up/left so it reads as leaning out of the card's corner, matching the
-    /// reference rather than sitting flush inside it.
-    private var greeting: some View {
-        ZStack(alignment: .topLeading) {
-            HStack {
-                Spacer().frame(width: 100)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("You caught an")
-                        .font(.title3)
-                        .foregroundStyle(.white.opacity(0.85))
-                    Text("\(result.speciesName)!")
-                        .font(.title.bold())
-                        .foregroundStyle(.white)
+                if result.stars > 0 {
+                    stars(size: isCompact ? 20 : 26)
+                        .padding(.top, 6)
                 }
 
-                Spacer(minLength: 20)
-            }
-            .padding(.vertical, 22)
-            .padding(.trailing, 20)
-            .background(Self.panelColor, in: RoundedRectangle(cornerRadius: 24))
-            .overlay(RoundedRectangle(cornerRadius: 24).stroke(.white, lineWidth: 2))
+                measurements(isCompact: isCompact)
+                    .padding(.top, isCompact ? 18 : 28)
 
-            bundleImage("scott_yeah")
-                .resizable()
-                .scaledToFit()
-                .frame(width: 112, height: 112)
-                .offset(x: -14, y: -30)
+                footnote(isCompact: isCompact)
+                    .padding(.top, isCompact ? 16 : 24)
+
+                Text("Press \u{201C}Start Casting\u{201D} on your Rod to fish again")
+                    .font(.fredokaBold(isCompact ? 17 : 21))
+                    .foregroundStyle(Self.cream)
+                    .padding(.top, isCompact ? 28 : 48)
+            }
+            .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
+            .frame(width: min(480, proxy.size.width * 0.38), alignment: .leading)
+            .padding(.leading, isCompact ? 44 : 72)
+            .frame(maxHeight: .infinity)
+            .offset(x: isShown || reduceMotion ? 0 : -36)
+            .opacity(isShown ? 1 : 0)
         }
-        .shadow(radius: 24)
+        .background(alignment: .leading) { deeperWater }
+        .onAppear {
+            // Comes in from its own edge while the camera is still sliding the fish the other way.
+            withAnimation(.easeOut(duration: 0.4)) { isShown = true }
+        }
     }
 
-    private var statsCard: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 28) {
-                stat("Weight", String(format: "%.1f kg", result.weight))
-                stat("Length", String(format: "%.0f cm", result.length))
-            }
-
-            starsRow
-
-            Label("+\(result.coins)", systemImage: "dollarsign.circle.fill")
-                .font(.headline)
-                .foregroundStyle(.yellow)
-
-            if result.isNewRecord {
-                Text("NEW RECORD")
-                    .font(.caption.bold())
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(.yellow.opacity(0.22), in: Capsule())
-                    .foregroundStyle(.orange)
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background(Self.panelColor, in: RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).stroke(.white, lineWidth: 2))
-        .shadow(radius: 24)
+    private var deeperWater: some View {
+        LinearGradient(
+            stops: [
+                .init(color: MainMenuView.deepWater.opacity(0.92), location: 0),
+                .init(color: MainMenuView.deepWater.opacity(0.80), location: 0.30),
+                .init(color: MainMenuView.deepWater.opacity(0), location: 0.58),
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+        .ignoresSafeArea()
+        .opacity(isShown ? 1 : 0)
     }
 
-    private var starsRow: some View {
+    private func stars(size: CGFloat) -> some View {
         HStack(spacing: 4) {
             ForEach(1...5, id: \.self) { index in
-                Image(systemName: index <= result.stars ? "star.fill" : "star")
-                    .foregroundStyle(.yellow)
+                Image(systemName: "star.fill")
+                    .font(.system(size: size))
+                    .foregroundStyle(index <= result.stars ? Self.amber : Self.cream.opacity(0.28))
             }
+        }
+        .accessibilityElement()
+        .accessibilityLabel("\(result.stars) of 5 stars")
+    }
+
+    private func measurements(isCompact: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: isCompact ? 26 : 38) {
+            measurement("Weight", String(format: "%.1f", result.weight), unit: "kg", isCompact: isCompact)
+            measurement("Length", String(format: "%.0f", result.length), unit: "cm", isCompact: isCompact)
+            measurement("Coins", "+\(result.coins)", unit: nil, isCompact: isCompact)
         }
     }
 
-    private func stat(_ title: String, _ value: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.headline).foregroundStyle(.white)
-            Text(title).font(.caption).foregroundStyle(.white.opacity(0.6))
+    private func measurement(_ title: String, _ value: String, unit: String?, isCompact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.fredoka(isCompact ? 14 : 17))
+                .foregroundStyle(Self.cream.opacity(0.85))
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(value)
+                    .font(.fredokaBold(isCompact ? 26 : 36))
+                if let unit {
+                    Text(unit)
+                        .font(.fredoka(isCompact ? 16 : 20))
+                }
+            }
+            .foregroundStyle(Self.cream)
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func tally(_ progress: SpeciesProgressEntry) -> String {
+        if progress.target == 1 { return "The only one in the lake" }
+        return progress.caught >= progress.target ? "All \(progress.target) caught" : "\(progress.caught) of \(progress.target) caught"
+    }
+
+    private func footnote(isCompact: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if result.isNewRecord {
+                Text("New record: your heaviest one yet")
+                    .font(.fredokaBold(isCompact ? 16 : 20))
+                    .foregroundStyle(Self.amber)
+            }
+            if let progress {
+                Text(tally(progress))
+                    .foregroundStyle(Self.cream)
+            } else if result.speciesID == MachineCatch.species.id {
+                Text(MachineCatch.note)
+                    .foregroundStyle(Self.cream)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.fredoka(isCompact ? 16 : 20))
     }
 }
 
 #Preview("Caught") {
     ResultView(
         result: FishCatchResult(
-            speciesName: "Rainbow Trout",
-            speciesID: "preview_trout",
+            speciesName: "Skipjack Tuna",
+            speciesID: "skipjack_tuna",
             weight: 2.8,
             length: 57,
             outcome: .caught,
             stars: 4,
             coins: 120,
             isNewRecord: true
-        )
+        ),
+        progress: nil
     )
+    .background(.teal)
+    .frame(width: 1200, height: 780)
 }

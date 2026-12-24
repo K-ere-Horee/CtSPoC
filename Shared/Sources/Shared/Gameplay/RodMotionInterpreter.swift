@@ -91,6 +91,7 @@ public final class RodMotionInterpreter {
     private var previousClassification: Classification = .idle
     private var castEndsAt: TimeInterval = 0
     private var hasIdleReference = false
+    private var tracker = RodPoseTracker()
     private var previousCastPhase: RodMotionPhase = .idle
     private var releasedCastPower: Float = 0
     /// Timestamp the current cast gesture's backswing/charging hold began — `nil` whenever not
@@ -124,19 +125,34 @@ public final class RodMotionInterpreter {
         releasedCastPower = 0
         castHoldStartTimestamp = nil
         hasIdleReference = profile.isComplete
+        tracker = RodPoseTracker()
     }
 
     /// Installs the idle frame immediately so calibration preview and runtime
     /// rendering consume the same corrected orientation.
     public func setIdlePose(_ pose: MotionPose) {
         profile.idlePose = pose
-        profile.calibrationReference = RodOrientation.from(pitch: pose.pitch, roll: pose.roll, yaw: pose.yaw)
         hasIdleReference = true
+        tracker = RodPoseTracker()
         previousClassification = .idle
         castEndsAt = 0
         previousCastPhase = .idle
         releasedCastPower = 0
         castHoldStartTimestamp = nil
+    }
+
+    /// Makes the given heading "straight ahead" without redoing the calibration. CoreMotion picks a
+    /// new zero for yaw every time motion updates start, so a saved profile's headings mean nothing
+    /// in a later session; pitch and roll are measured against gravity and stay valid.
+    public func recenterYaw(on yaw: Double) {
+        let offset = yaw - profile.idlePose.yaw
+        func turned(_ pose: MotionPose) -> MotionPose {
+            MotionPose(pitch: pose.pitch, roll: pose.roll, yaw: MotionPose.wrapped(pose.yaw + offset))
+        }
+        profile.idlePose = turned(profile.idlePose)
+        profile.castPose = turned(profile.castPose)
+        profile.reelPose = turned(profile.reelPose)
+        tracker = RodPoseTracker()
     }
 
     /// - Parameter isCastingArmed: Gates whether a pose classified closest to `castPose` is
@@ -148,14 +164,16 @@ public final class RodMotionInterpreter {
     ///   real cast just fired.
     public func interpret(_ input: RodMotionInput, isCastingArmed: Bool) -> RodMotionInterpretation {
         let current = MotionPose(pitch: input.pitch, roll: input.roll, yaw: input.yaw)
-        let currentOrientation = RodOrientation.from(pitch: input.pitch, roll: input.roll, yaw: input.yaw)
 
         guard hasIdleReference else {
-            return result(pose: current, orientation: currentOrientation, phase: .invalid, action: .idle, reelSpeed: 0, castPower: 0, debug: emptyDebug)
+            return result(pose: current, orientation: .identity, phase: .invalid, action: .idle, reelSpeed: 0, castPower: 0, debug: emptyDebug)
         }
 
+        tracker.update(with: input, idle: profile.idlePose)
+        let orientation = tracker.orientation
+
         guard profile.isComplete else {
-            return result(pose: relativePose(from: current), orientation: correctedOrientation(currentOrientation), phase: .invalid, action: .idle, reelSpeed: 0, castPower: 0, debug: emptyDebug)
+            return result(pose: relativePose(from: current), orientation: orientation, phase: .invalid, action: .idle, reelSpeed: 0, castPower: 0, debug: emptyDebug)
         }
 
         let distances = distances(from: current)
@@ -200,7 +218,7 @@ public final class RodMotionInterpreter {
         }
 
         if input.timestamp < castEndsAt {
-            return result(pose: relativePose(from: current), orientation: correctedOrientation(currentOrientation), phase: .followThrough, action: .casting, reelSpeed: 0, castPower: releasedCastPower, castHoldDuration: releasedHoldDuration, debug: debug)
+            return result(pose: relativePose(from: current), orientation: orientation, phase: .followThrough, action: .casting, reelSpeed: 0, castPower: releasedCastPower, castHoldDuration: releasedHoldDuration, debug: debug)
         }
 
         // Once armed, the timing meter runs immediately regardless of the raw pose classification
@@ -230,7 +248,8 @@ public final class RodMotionInterpreter {
             let oscillationPhase = holdDuration * 2 * Double.pi / max(oscillationPeriod, 0.001)
             let castPower = Float((1 - cos(oscillationPhase)) / 2)
 
-            let forwardMotion = input.accelerationZ * profile.castAccelerationSign >= profile.castAcceleration
+            let forwardMotion = !tracker.isPullingBack
+                && input.accelerationZ * profile.castAccelerationSign >= profile.castAcceleration
             let backswing = input.accelerationZ * profile.castAccelerationSign < -profile.castAcceleration
             let wasReleased = previousCastPhase == .release
             let phase: RodMotionPhase = backswing
@@ -242,9 +261,9 @@ public final class RodMotionInterpreter {
                 castEndsAt = input.timestamp + profile.castDuration
                 releasedCastPower = castPower
                 releasedHoldDuration = holdDuration
-                return result(pose: relativePose(from: current), orientation: correctedOrientation(currentOrientation), phase: .release, action: .casting, reelSpeed: 0, castPower: castPower, castHoldDuration: holdDuration, debug: debug, castSnapshot: snapshot(input: input, orientation: correctedOrientation(currentOrientation), holdDuration: holdDuration))
+                return result(pose: relativePose(from: current), orientation: orientation, phase: .release, action: .casting, reelSpeed: 0, castPower: castPower, castHoldDuration: holdDuration, debug: debug, castSnapshot: snapshot(input: input, orientation: orientation, holdDuration: holdDuration))
             }
-            return result(pose: relativePose(from: current), orientation: correctedOrientation(currentOrientation), phase: phase, action: .idle, reelSpeed: 0, castPower: castPower, castHoldDuration: holdDuration, debug: debug)
+            return result(pose: relativePose(from: current), orientation: orientation, phase: phase, action: .idle, reelSpeed: 0, castPower: castPower, castHoldDuration: holdDuration, debug: debug)
         }
 
         switch classification {
@@ -254,7 +273,7 @@ public final class RodMotionInterpreter {
             // player never asked for. (`castHoldStartTimestamp` already cleared above.)
             previousClassification = .idle
             previousCastPhase = .idle
-            return result(pose: relativePose(from: current), orientation: correctedOrientation(currentOrientation), phase: .idle, action: .idle, reelSpeed: 0, castPower: 0, debug: debug)
+            return result(pose: relativePose(from: current), orientation: orientation, phase: .idle, action: .idle, reelSpeed: 0, castPower: 0, debug: debug)
         case .reel:
             previousClassification = classification
             guard input.rotationRateMagnitude >= profile.reelRotationRate else { break }
@@ -262,14 +281,14 @@ public final class RodMotionInterpreter {
             let maxRate = max(profile.reelFullRotationRate, minRate + 0.05)
             let speed = Float(min(1, max(0, (input.rotationRateMagnitude - minRate) / (maxRate - minRate))))
             previousCastPhase = .idle
-            return result(pose: relativePose(from: current), orientation: correctedOrientation(currentOrientation), phase: .reeling, action: .reeling, reelSpeed: speed, castPower: 0, debug: debug)
+            return result(pose: relativePose(from: current), orientation: orientation, phase: .reeling, action: .reeling, reelSpeed: speed, castPower: 0, debug: debug)
         case .idle:
             previousClassification = classification
         }
 
         return result(
             pose: relativePose(from: current),
-            orientation: correctedOrientation(currentOrientation),
+            orientation: orientation,
             phase: classification == .idle ? .idle : .invalid,
             action: .idle,
             reelSpeed: 0,
@@ -292,38 +311,20 @@ public final class RodMotionInterpreter {
     }
 
     private func distances(from current: MotionPose) -> (idle: Double, cast: Double, reel: Double, minimum: Classification) {
-        let idle = distance(current, profile.idlePose)
-        let cast = distance(current, profile.castPose)
-        let reel = distance(current, profile.reelPose)
+        let idle = current.distance(to: profile.idlePose)
+        let cast = current.distance(to: profile.castPose)
+        let reel = current.distance(to: profile.reelPose)
         if idle <= cast && idle <= reel { return (idle, cast, reel, .idle) }
         if cast <= reel { return (idle, cast, reel, .cast) }
         return (idle, cast, reel, .reel)
     }
 
-    private func distance(_ lhs: MotionPose, _ rhs: MotionPose) -> Double {
-        let pitch = wrapped(lhs.pitch - rhs.pitch)
-        let roll = wrapped(lhs.roll - rhs.roll)
-        let yaw = wrapped(lhs.yaw - rhs.yaw)
-        return sqrt((pitch * pitch) + (roll * roll) + (yaw * yaw))
-    }
-
     private func relativePose(from current: MotionPose) -> MotionPose {
         MotionPose(
-            pitch: wrapped(current.pitch - profile.idlePose.pitch),
-            roll: wrapped(current.roll - profile.idlePose.roll),
-            yaw: wrapped(current.yaw - profile.idlePose.yaw)
+            pitch: MotionPose.wrapped(current.pitch - profile.idlePose.pitch),
+            roll: MotionPose.wrapped(current.roll - profile.idlePose.roll),
+            yaw: MotionPose.wrapped(current.yaw - profile.idlePose.yaw)
         )
-    }
-
-    private func correctedOrientation(_ current: RodOrientation) -> RodOrientation {
-        profile.calibrationReference.inverted() * current
-    }
-
-    private func wrapped(_ angle: Double) -> Double {
-        var value = angle.truncatingRemainder(dividingBy: .pi * 2)
-        if value > .pi { value -= .pi * 2 }
-        if value < -.pi { value += .pi * 2 }
-        return value
     }
 
     private func result(

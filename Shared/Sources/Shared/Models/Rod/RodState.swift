@@ -97,7 +97,7 @@ public struct RodState: Codable, Sendable, Equatable {
         castHoldDuration: TimeInterval = 0,
         isFishing: Bool = false,
         isCastingArmed: Bool = false,
-        calibrationStep: CalibrationStep = .idle,
+        calibrationStep: CalibrationStep = .notStarted,
         tutorialAdvanceRequested: Bool = false,
         tutorialSkipRequested: Bool = false
     ) {

@@ -40,8 +40,10 @@ final class WorldViewModel: ObservableObject {
     @Published private(set) var screen: Screen = .loading
     @Published private(set) var rodState = RodState()
     @Published private(set) var connectionState: ConnectionState = .idle
+    /// Rods the player has to choose between on the Main Menu; empty when World picks by itself.
+    @Published private(set) var rodChoices: [NearbyRod] = []
     @Published private(set) var hookPhase: HookPhase = .idle
-    /// True through the rise/freeze/settle cutscene phases (see `catchCutsceneRiseDuration` etc.)
+    /// True through the rise/freeze/settle cutscene phases (see `HookedFishScene`)
     /// right after a catch resolves, before `ResultView` appears (ADR-045/047). `hookPhase` is
     /// already `.result` for the whole cutscene — casting/reeling stay locked exactly as before —
     /// this is purely a World-side presentation flag gating which overlay `ContentView` shows, not a
@@ -167,7 +169,7 @@ final class WorldViewModel: ObservableObject {
     /// constant, not a live basis vector). 135° total, so ±67.5° either side of straight ahead.
     /// Originally a compensating clamp for an unreliable tip-position-derived aim (see
     /// `CHECKPOINT.md`'s history) — kept as a safety bound now that `launchHook(solution:)` derives
-    /// cast direction directly from `rodYawAngle(from:)` (ADR-080), the same reliable source
+    /// cast direction directly from `RodState.orientation.heading` (ADR-080), the same source
     /// `updateRodPose()` uses for the rod's own visual rotation, so a player swinging the rod hard
     /// to one side can't cast directly backward past the camera's own field of view.
     private let castConeHalfAngle: Float = 135 * .pi / 180 / 2
@@ -266,68 +268,6 @@ final class WorldViewModel: ObservableObject {
     private let interestDipFrequency: Float = 2.0
     private var bobberBobPhase: Float = 0
 
-    /// Catch cutscene (ADR-045/047) timing, split into three phases so the hook visibly holds in the
-    /// air instead of just arcing up and immediately back down — a single continuous arc read as too
-    /// quick a blip to register as a deliberate "cutscene" moment. Total play time before `ResultView`
-    /// replaces the cutscene is `catchCutsceneRiseDuration + catchCutsceneFreezeDuration +
-    /// catchCutsceneSettleDuration`. All hand-picked, not tuned against a live session.
-    private let catchCutsceneRiseDuration: Float = 0.35
-    private let catchCutsceneFreezeDuration: Float = 0.9
-    /// Retuned (ADR-075 — "jadiin 5 detik deh") to make the *real* wall-clock cutscene length exactly
-    /// 5 s given `catchCutsceneRiseDuration`/`catchCutsceneFreezeDuration` above and the
-    /// slow-motion dilation constants below: real time is `rise + C * (freeze + settle)` where `C`
-    /// (≈2.688) is the ratio between real and story time for one dilation dip, derived by numeric
-    /// integration of `1/catchCutsceneTimeDilation` over a normalized phase — solved for `settle`
-    /// given a 5 s target, not hand-picked. ADR-074 originally set this to `1.85` (a flat "+1.5 s"),
-    /// which produced a much longer real time than intended once the dilation multiplier was
-    /// actually accounted for (~7+ s) — this value corrects that.
-    private let catchCutsceneSettleDuration: Float = 0.83
-    /// Peak height (m) of the placeholder catch-cutscene jump above where the hook landed — also the
-    /// held height during the freeze phase.
-    private let catchCutsceneJumpHeight: Float = 0.6
-    /// Camera offsets from `hookEntity` during the catch cutscene (ADR-046/048). `updateCameraFollow`
-    /// dollies from `catchCutsceneCameraStartOffset` to `catchCutsceneCameraEndOffset` over the whole
-    /// cutscene instead of holding a single static offset — a locked-off shot on a placeholder sphere
-    /// read as flat, so a slow push-in was added for a living camera move. Both are already closer and
-    /// lower than the mid-fight trailing `followOffset` (`[0, 1.5, 3.0]`, ADR-039).
-    private let catchCutsceneCameraStartOffset: SIMD3<Float> = [0, 1.2, 2.4]
-    private let catchCutsceneCameraEndOffset: SIMD3<Float> = [0, 0.9, 1.6]
-
-    /// Unscaled distance (m) from `caughtFishEntity`'s root to its nose/mouth tip, along the local
-    /// `-Y` axis (ADR-073's orientation puts local `-Y`/head at world `+Y`, i.e. above the root once
-    /// hanging vertically). Base value sourced from the mesh's own measured extent (ADR-075 — a live
-    /// screenshot showed the hook sitting on/over the eye and head when using the `Head` *joint's*
-    /// bind position, Y≈−0.6): the exported `.usdz`'s `extent` attribute is `[(-0.26, -1.00, -0.36),
-    /// (0.26, 1.00, 0.36)]`, i.e. the actual geometry (snout/whiskers included, not just the `Head`
-    /// bone's pivot) reaches to Y≈−1.0. A second live screenshot at exactly `1.0` still showed the
-    /// hook slightly short of the snout tip ("dikiiittt lagi") — nudged to `1.15`, a small clearance
-    /// past the measured extent rather than flush with it, matching this project's own established
-    /// pattern for hook-placement margins (ADR-043's dock-clearance offset used the same "measured
-    /// bound plus a small margin" approach). Used to park `hookEntity` (ADR-074 — "tali dan bomber
-    /// nya masih nyangkut dengan ikan") at the fish's mouth instead of leaving it behind at the water
-    /// or hidden. Scaled by `caughtFishEntity.scale` each frame, since the displayed fish size varies
-    /// with the rolled catch length (ADR-068).
-    ///
-    /// ADR-118: was a fixed constant measured against Mekong specifically; now a `var`, recomputed
-    /// in `beginCatchCutscene(from:)` for whichever species was actually caught, as
-    /// `caughtFishHeadOffsetRatio * <that species' authoredLength>` — an approximation (Mekong's
-    /// own 1.15 m / 2.0 m authored length ratio applied uniformly to every other species, since
-    /// none of the other 7 have had their own nose offset individually measured yet). Everything
-    /// downstream that reads this value is unchanged; only how it gets set is new.
-    private var caughtFishHeadOffset: Float = 1.15
-
-    /// See `caughtFishHeadOffset`'s own doc comment — Mekong's measured `1.15 / 2.0` ratio, reused
-    /// as a reasonable average-fish-proportions approximation for every other species until each
-    /// gets its own measured value (the same kind of live on-device tuning Mekong's own offset took
-    /// several rounds, ADR-072 through ADR-075, to land on).
-    private let caughtFishHeadOffsetRatio: Float = 0.575
-
-    /// ADR-120: whether the *currently active* `caughtFishEntity` needs its head-axis mapping
-    /// negated in `catchCutsceneFishOrientation` — set in `beginCatchCutscene(from:)` from the
-    /// caught species' own `FishSpecies.catchOrientationFlipped` (`true` for Bluefin Tuna only,
-    /// reported rendering head-down under the orientation every other species uses correctly).
-    private var catchCutsceneOrientationFlipped = false
-
     /// Line tension (see `lineTension(for:)`) held during the catch cutscene (ADR-074) instead of
     /// relaxing to `0` for the whole `.result` phase as before — a slack line read as disconnected
     /// from the fish right when the cutscene is trying to show it still hooked. Matches the
@@ -335,62 +275,6 @@ final class WorldViewModel: ObservableObject {
     /// obviously wrong." Only applied while `isShowingCatchCutscene` is true; the rest of `.result`
     /// (the `ResultView` wait) still relaxes to `0` via `lineTension(for:)`.
     private let catchCutsceneLineTension: Float = 0.8
-
-    /// Where the new "Caught" clip's single most dramatic beat (a full-body arch, authored per the
-    /// ADR-070/071 handoff) lands in the clip's own timeline — frame 44 of a 90-frame/24fps clip, per
-    /// the Blender session's own report after re-authoring it. Independently re-confirmed (not just
-    /// trusted from that report): the exported `.usdz`'s stage metadata is `endTimeCode = 89`,
-    /// `timeCodesPerSecond = 24` (90 frames / 24fps = 3.75 s total, up from the old clip's 3.0 s).
-    private let caughtFishAnimationPeakTime: Float = 1.83
-
-    /// Playback speed for `caughtFishEntity`'s clip (ADR-071) — **derived**, not hand-picked, so
-    /// `caughtFishAnimationPeakTime` lands exactly at the freeze phase's story-time midpoint
-    /// (`catchCutsceneRiseDuration + catchCutsceneFreezeDuration / 2`), which is always the deepest,
-    /// most sustained point of the ADR-070 slow-motion dip regardless of the dip's specific
-    /// `catchCutsceneSlowMotionFactor`/`catchCutsceneSlowMotionEaseFraction` shape — a symmetric
-    /// envelope's center is its deepest point no matter how steep the envelope is. Computed rather
-    /// than stored specifically so a future rise/freeze retune (or another new clip) doesn't silently
-    /// leave a stale hardcoded speed behind — see ADR-071 for the full derivation, including why
-    /// dilation cancels out of this calculation entirely (both `cutscene.elapsed` and the animation's
-    /// own playback rate are scaled by the identical per-frame dilation factor, so clip-time consumed
-    /// per unit of *story* time reduces to a plain constant, independent of dilation). Supersedes
-    /// ADR-069's hardcoded `1.4` — that value compensated for the *old* clip's deliberately gentle,
-    /// slower-authored motion, which no longer exists now that the clip itself was replaced.
-    private var catchCutsceneFishAnimationSpeed: Float {
-        caughtFishAnimationPeakTime / (catchCutsceneRiseDuration + catchCutsceneFreezeDuration / 2)
-    }
-
-    /// Time-dilation factor (ADR-070) applied at the deepest point of the freeze phase's slow-motion
-    /// envelope — `catchCutsceneTimeDilation(elapsed:)` eases between `1` (normal speed) and this
-    /// value and back over the freeze window, rather than an abrupt on/off. `0.3` means the slowest
-    /// point advances `cutscene.elapsed` (and the fish's own animation) at 30% of real time — the
-    /// freeze's nominal `catchCutsceneFreezeDuration` (0.9 s of "story" time) actually takes
-    /// noticeably longer in real wall-clock time while dilated, which is the intended effect: a
-    /// genuine bullet-time hang on the catch, not just a longer hold at normal speed.
-    private let catchCutsceneSlowMotionFactor: Float = 0.3
-
-    /// Fraction of the freeze phase spent easing into/out of the slow-motion dip on each side (see
-    /// `catchCutsceneTimeDilation(elapsed:)`) — `0.2` means the first and last 20% of the freeze
-    /// window ramp between normal speed and `catchCutsceneSlowMotionFactor`, with the middle 60% held
-    /// at the fully-dilated slowest point.
-    private let catchCutsceneSlowMotionEaseFraction: Float = 0.2
-
-    /// Single source for the cutscene's total run time (in "story" time — see
-    /// `catchCutsceneTimeDilation(elapsed:)`; real wall-clock duration is longer while dilated) —
-    /// `updateCameraFollow`'s dolly and `updateCatchCutscene`'s phase math must agree on when the
-    /// cutscene ends.
-    private var catchCutsceneTotalDuration: Float {
-        catchCutsceneRiseDuration + catchCutsceneFreezeDuration + catchCutsceneSettleDuration
-    }
-
-    /// Tracks the in-progress catch cutscene (ADR-045): `hookEntity` arcs upward from where it
-    /// landed and settles back down while `isShowingCatchCutscene` is true, instead of disappearing
-    /// the instant the catch resolves. `nil` whenever no cutscene is playing.
-    private struct CatchCutscene {
-        let origin: SIMD3<Float>
-        var elapsed: Float = 0
-    }
-    private var catchCutscene: CatchCutscene?
 
     private var rodRig: RodRigController?
     private var controllerEntity: Entity?
@@ -401,22 +285,13 @@ final class WorldViewModel: ObservableObject {
     /// Replaces `rod_line.usdz`'s short skeletal droop and the earlier rigid single-box line
     /// (ADR-106/107), neither of which had any dynamics. Stepped each tick by `updateFishingRope()`.
     private var fishingRope: FishingLineRope?
-    /// ADR-118: one preloaded, disabled entity per `FishCatalog.all` species with a real asset,
-    /// keyed by `FishSpecies.id` — loaded once up front in `makeSceneEntity()` (same
-    /// avoid-a-load-stall-on-first-catch rationale ADR-068 originally used for the single Mekong
-    /// entity this replaces), not lazily per catch. `beginCatchCutscene(from:)` looks up the
-    /// caught species' entity here and points `caughtFishEntity` at it for the cutscene.
-    private var caughtFishEntitiesByID: [String: Entity] = [:]
-    /// The real animated fish currently shown during the catch cutscene (ADR-068) — reassigned to
-    /// whichever `caughtFishEntitiesByID` entry matches the actually-caught species (ADR-118; was
-    /// always the same hardcoded Mekong Giant Catfish entity regardless of species). `nil` if that
-    /// species' asset failed to load, in which case the cutscene silently falls back to animating
-    /// `hookEntity` instead (its pre-ADR-068 behavior).
-    private var caughtFishEntity: Entity?
-    /// The controller for `caughtFishEntity`'s currently-playing clip (ADR-070) — kept so
-    /// `updateCatchCutscene` can retarget `.speed` every frame as the slow-motion envelope moves
-    /// through the freeze phase, instead of only setting it once at the start.
-    private var caughtFishAnimationController: AnimationPlaybackController?
+    /// The hooked fish, the catch cutscene and everything that disturbs the water.
+    private let hookedFish = HookedFishScene(water: WaterEffects())
+    private let wildlife = Wildlife()
+    /// How far the bobber reaches below its container's origin; that end sits in the fish's mouth.
+    private var bobberDraught: Float = 0
+    /// Height of the bobber's tip above its container's origin, where the line is tied.
+    private var bobberTop: Float = 0
     private var playerCamera: Entity?
     private var hookVelocity = SIMD3<Float>.zero
     private var castLaunchPosition = SIMD3<Float>.zero
@@ -481,6 +356,12 @@ final class WorldViewModel: ObservableObject {
                 Task { await self.send(.caughtSpecies(self.fishFight.caughtSpeciesIDs)) }
             }
         }
+        transport.onRodChoicesChange = { [weak self] rods in
+            Task { @MainActor in
+                guard let self, self.rodChoices != rods else { return }
+                self.rodChoices = rods
+            }
+        }
         transport.onMessage = { [weak self] message in
             Task { @MainActor in self?.handle(message) }
         }
@@ -489,6 +370,10 @@ final class WorldViewModel: ObservableObject {
     func start() {
         guard !hasStarted else { return }
         hasStarted = true
+        presenterKeys = SecretKeys("97") { [weak self] in
+            self?.fishFight.isMachineNext = true
+            self?.sounds.machineArmed()
+        }
 
         Task {
             do {
@@ -503,6 +388,7 @@ final class WorldViewModel: ObservableObject {
     func stop() {
         transport.disconnect()
         hasStarted = false
+        presenterKeys?.stop()
         sounds.stopAll()
     }
 
@@ -530,10 +416,13 @@ final class WorldViewModel: ObservableObject {
     var pairedDeviceName: String? { transport.pairedDeviceName }
     var hasPairedDevice: Bool { transport.hasPairedDevice }
 
-    /// Clears the saved pairing so the next Rod discovered becomes the new paired device — the
-    /// player's way to re-pair with a different phone without reinstalling or clearing app data.
+    /// Lets go of the current Rod and offers the ones nearby instead (`rodChoices`).
     func forgetPairedDevice() {
         transport.forgetPairedDevice()
+    }
+
+    func connect(to rod: NearbyRod) {
+        transport.connect(toRod: rod.id)
     }
 
     /// Resets tier-unlock progression back to Level 1 — the player's way to replay the unlock
@@ -668,8 +557,11 @@ final class WorldViewModel: ObservableObject {
     func makeSceneEntity() async -> Entity {
         let root = Entity()
 
-        let environment = await EnvironmentSceneBuilder.build()
+        let environment = await EnvironmentSceneBuilder.build(
+            ripples: hookedFish.water.ripples?.texture, underwater: hookedFish.underwater
+        )
         root.addChild(environment)
+        await EnvironmentSceneBuilder.applySkyLight(to: root)
 
         let camera = makePlayerCamera()
         playerCamera = camera
@@ -680,24 +572,19 @@ final class WorldViewModel: ObservableObject {
         controllerEntity = rig.root
         rodRig = rig
 
-        // ADR-109: the hook is now a small bobber — a float sphere plus a thin vertical antenna —
-        // rather than a bare sphere, so that leaning it toward the rod (see `leanHookTowardRod`)
-        // actually reads visually (a sphere's tilt is invisible). `hookEntity` is the container that
-        // gameplay positions/orients; the visual parts are children, so `launchHook`'s scale reset
-        // and the catch cutscene's animation of the container don't distort the bobber's own shape.
+        // ADR-109: `hookEntity` is the container gameplay positions and orients; the bobber model is
+        // a child, so `launchHook`'s scale reset and the catch cutscene never distort its own shape.
         let hook = ModelEntity()
         hook.name = "Hook"
-        let float = ModelEntity(
-            mesh: .generateSphere(radius: 0.07),
-            materials: [SimpleMaterial(color: .yellow, isMetallic: false)]
-        )
-        hook.addChild(float)
-        let antenna = ModelEntity(
-            mesh: .generateBox(size: [0.012, 0.16, 0.012]),
-            materials: [UnlitMaterial(color: .red)]
-        )
-        antenna.position = [0, 0.11, 0]
-        hook.addChild(antenna)
+        if let bobber = try? await Entity(named: "prop_bobber_01") {
+            // The model's origin is its painted waterline; the container rides `bobberFloatHeight`
+            // above the surface, so this puts the stripe back at the water.
+            bobber.position.y = -bobberFloatHeight
+            hook.addChild(bobber)
+            let bounds = bobber.visualBounds(relativeTo: hook)
+            bobberDraught = -bounds.min.y
+            bobberTop = bounds.max.y
+        }
         hook.isEnabled = false
         hookEntity = hook
         root.addChild(hook)
@@ -711,17 +598,11 @@ final class WorldViewModel: ObservableObject {
         root.addChild(rope.root)
         rig.setSkeletalLineVisible(false)
 
-        // ADR-068/118: one entity per catalog species loaded once up front like every other scene
-        // entity, not lazily on first catch — `Entity(named:)` is async and this avoids a load
-        // stall on the player's first catch of *any* given species, not just the very first catch
-        // overall. A species whose asset fails to load is silently absent from the dictionary;
-        // `beginCatchCutscene(from:)` already falls back to animating `hookEntity` alone when a
-        // lookup misses, so one bad/missing asset can't break the others.
-        for species in FishCatalog.all {
-            guard let fish = try? await Entity(named: species.assetName) else { continue }
-            fish.isEnabled = false
-            caughtFishEntitiesByID[species.id] = fish
-            root.addChild(fish)
+        root.addChild(hookedFish.water.root)
+        await hookedFish.load(into: root)
+        await wildlife.load(into: root)
+        wildlife.onCall = { [sounds] call, pan, nearness in
+            sounds.wildlifeCalled(call, pan: pan, nearness: nearness)
         }
 
         // root.addChild(makeDebugForwardRay())
@@ -788,25 +669,8 @@ final class WorldViewModel: ObservableObject {
     private func updateCameraFollow() {
         guard let playerCamera, let hookEntity else { return }
 
-        if isShowingCatchCutscene, let cutscene = catchCutscene {
-            // Slow push-in (ADR-048): a single static offset for the whole cutscene read as a
-            // locked-off, flat shot — easing from a wider start toward the tighter ADR-046 offset
-            // over the cutscene's full run gives the camera its own motion, independent of the
-            // hook's rise/freeze/settle.
-            let t = min(cutscene.elapsed / catchCutsceneTotalDuration, 1)
-            let eased = t * t * (3 - 2 * t)
-            let offset = catchCutsceneCameraStartOffset
-                + (catchCutsceneCameraEndOffset - catchCutsceneCameraStartOffset) * eased
-            // Reads position from `cutscene.origin` + the shared height curve (ADR-068) rather than
-            // `hookEntity.position` — `hookEntity` is hidden for the whole cutscene now that
-            // `caughtFishEntity` plays it instead, so its position is stale/irrelevant here.
-            let focusPosition = cutscene.origin
-                + SIMD3<Float>(0, catchCutsceneHeight(elapsed: cutscene.elapsed), 0)
-            playerCamera.look(
-                at: focusPosition,
-                from: focusPosition + offset,
-                relativeTo: nil
-            )
+        if let view = hookedFish.camera {
+            playerCamera.look(at: view.target, from: view.eye, relativeTo: nil)
             return
         }
 
@@ -816,10 +680,14 @@ final class WorldViewModel: ObservableObject {
             return
         }
 
-        let followOffset = SIMD3<Float>(0, 1.5, 3.0)
+        // Low enough to keep the far bank in view, but climbing over the end of the dock as the hook
+        // comes in, because the camera trails behind it.
+        let nearDock = min(1, max(0, (hookEntity.position.z + 9) / 3))
+        let distance = hookedFish.viewingDistance
+        let closeness = distance / 2.7
         playerCamera.look(
-            at: hookEntity.position,
-            from: hookEntity.position + followOffset,
+            at: hookEntity.position + [0, 0.45 * closeness, 0],
+            from: hookEntity.position + [0, 1.25 * closeness + 0.55 * nearDock, distance],
             relativeTo: nil
         )
     }
@@ -844,6 +712,8 @@ final class WorldViewModel: ObservableObject {
     /// `isShowingCatchCutscene` at all.
     func continueFishing() {
         guard hookPhase == .result, !isShowingCatchCutscene else { return }
+        hookedFish.hide()
+        hookEntity?.isEnabled = false
         setHookPhase(.idle)
     }
 
@@ -861,9 +731,7 @@ final class WorldViewModel: ObservableObject {
         guard screen != .mainMenu, screen != .loading else { return }
         hookVelocity = .zero
         hookEntity?.isEnabled = false
-        caughtFishEntity?.isEnabled = false
-        caughtFishAnimationController = nil
-        catchCutscene = nil
+        hookedFish.hide()
         isShowingCatchCutscene = false
         // ADR-126: this is the *other* place `isShowingCatchCutscene` flips false — an abrupt
         // "End Fishing"/disconnect while the cutscene is still playing. `updateCatchCutscene`'s own
@@ -898,8 +766,10 @@ final class WorldViewModel: ObservableObject {
     }
 
     private func tick(deltaTime: Float) {
-        updateRodPose()
+        updateRodPose(deltaTime: deltaTime)
         updateCameraFollow()
+        // The cutscene camera sits right behind the rod, whose tip would otherwise cut across the fish.
+        rodRig?.root.isEnabled = !hookedFish.isLifting
         rodRig?.applyLineTension(isShowingCatchCutscene ? catchCutsceneLineTension : lineTension(for: hookPhase))
         rodRig?.applyReelSpin(reelSpeed: rodState.reelSpeed, isReeling: rodState.action == .reeling, deltaTime: deltaTime)
 
@@ -933,7 +803,7 @@ final class WorldViewModel: ObservableObject {
                 updateBobberFloat(deltaTime: deltaTime)
             }
         case .result:
-            if catchCutscene != nil {
+            if hookedFish.isLifting {
                 updateCatchCutscene(deltaTime: deltaTime)
             }
         case .fishOnHook, .reeling:
@@ -954,6 +824,13 @@ final class WorldViewModel: ObservableObject {
             }
         }
 
+        wildlife.update(
+            deltaTime: deltaTime,
+            hook: hookEntity?.isEnabled == true ? hookEntity?.position : nil,
+            listener: playerCamera,
+            water: hookedFish.water
+        )
+        updateHookedFish(deltaTime: deltaTime)
         updateFishingRope(deltaTime: deltaTime)
 
         sounds.updateReelLoop(active: rodState.action == .reeling && hookPhase != .idle && hookPhase != .flying && hookPhase != .result)
@@ -979,12 +856,25 @@ final class WorldViewModel: ObservableObject {
     /// the far end pinned to the hook. ADR-109: the rope is shown *only* once the hook has splashed
     /// down (`.hookInWater` and the fight phases), not during the cast arc (`.flying`) — the line
     /// whipping around to chase a fast projectile read badly, and the request was to only display it
-    /// once in the water. Hidden otherwise (idle, flying, cutscene, result). While shown, the hook is
+    /// once in the water. During the catch cutscene it runs from the hook up out of view, carrying the
+    /// fish. Hidden otherwise (idle, flying, result). While shown, the hook is
     /// also leaned toward the rod so it reads as floating under line tension rather than lying flat.
     private func updateFishingRope(deltaTime: Float) {
         guard let fishingRope, let tip = rodRig?.tipEndPosition, let hookEntity else { return }
+        let knot = hookEntity.convert(position: [0, bobberTop, 0], to: nil)
 
-        let inWater = hookEntity.isEnabled && !isShowingCatchCutscene
+        if hookedFish.isLifting {
+            fishingRope.setHidden(false)
+            fishingRope.update(
+                tip: hookedFish.lineTop,
+                hook: knot,
+                viewer: playerCamera?.position(relativeTo: nil) ?? playerCameraPosition,
+                deltaTime: deltaTime
+            )
+            return
+        }
+
+        let inWater = hookEntity.isEnabled
             && (hookPhase == .hookInWater || hookPhase == .fishOnHook || hookPhase == .reeling)
 
         guard inWater else {
@@ -994,7 +884,12 @@ final class WorldViewModel: ObservableObject {
 
         let hook = hookEntity.position(relativeTo: nil)
         fishingRope.setHidden(false)
-        fishingRope.update(tip: tip, hook: hook, deltaTime: deltaTime)
+        fishingRope.update(
+            tip: tip,
+            hook: knot,
+            viewer: playerCamera?.position(relativeTo: nil) ?? playerCameraPosition,
+            deltaTime: deltaTime
+        )
         leanHookTowardRod(tip: tip, hook: hook)
 
         #if DEBUG
@@ -1148,64 +1043,40 @@ final class WorldViewModel: ObservableObject {
     /// fixed camera-relative offset (`dockAnchorPosition`) — Nearby Interaction distance/direction
     /// must never move it, only the hook receives cast trajectory.
     ///
-    /// **Rotation is yaw-only, plus a fixed diagonal rest tilt (ADR-079).** `RodState.orientation`
-    /// is the full pitch/roll/yaw quaternion, already corrected by the Rod/Shared calibration
-    /// pipeline — but applying it wholesale made the rod visibly tumble/spin as the player tilted
-    /// the phone mid-reel, not the "turns left/right in your hands" motion a real fishing rod has.
-    /// Only the yaw component (rotation about world-up) is derived from live sensor data; pitch/roll
-    /// are dropped from the root's rotation entirely. World still must not *reconstruct* yaw from
-    /// raw Euler angles — `yawOnly(from:)` derives it from the same corrected `RodState.orientation`
-    /// quaternion, just projected down to one axis, so calibration correctness is preserved.
-    /// `rodRestPitch` is then composed on top — a constant, sensor-independent tilt (about the rod's
-    /// own local right axis, applied *before* yaw so it rotates along with the player's turn) so the
-    /// rod reads as diagonally held (tip raised) rather than flat horizontal, matching how a rod is
-    /// actually held. Raw `pitch`/`roll` remain available for the rod rig's own secondary bend
-    /// visualization (`RodRigController.applyBend`), a per-bone flex effect independent of the
-    /// root's rotation.
-    private func updateRodPose() {
+    /// The rod turns and tilts exactly as far as the phone did (`RodState.orientation`), on top of
+    /// a fixed `rodRestPitch`. ADR-079 had dropped tilt because the rod spun along while the player
+    /// rolled the phone to reel, but that also hid every pull back and flick. `RodPoseTracker`
+    /// leaves rolling out of the orientation, so tilt can be shown again.
+    private func updateRodPose(deltaTime: Float) {
         guard let controllerEntity else { return }
 
-        controllerEntity.position = dockAnchorPosition
-        let yaw = yawOnly(from: rodState.orientation)
-        let restTilt = simd_quatf(angle: rodRestPitch, axis: [1, 0, 0])
-        controllerEntity.orientation = yaw * restTilt
+        // Rod sends fewer states per second than World draws frames; easing hides the steps.
+        let blend = 1 - exp(-rodFollowRate * deltaTime)
+        displayedRodHeading += (Float(rodState.orientation.heading) - displayedRodHeading) * blend
+        displayedRodTilt += (Float(rodState.orientation.tilt) - displayedRodTilt) * blend
 
-        rodRig?.applyBend(pitch: rodState.pitch, roll: rodState.roll)
+        controllerEntity.position = dockAnchorPosition
+        controllerEntity.orientation = rodRotation(heading: displayedRodHeading, tilt: displayedRodTilt)
+
+        rodRig?.applyBend(pitch: Double(displayedRodTilt), roll: 0)
+    }
+
+    private func rodRotation(heading: Float, tilt: Float) -> simd_quatf {
+        let elevation = min(rodElevationRange.upperBound, max(rodElevationRange.lowerBound, rodRestPitch + tilt))
+        return simd_quatf(angle: heading, axis: [0, 1, 0]) * simd_quatf(angle: elevation, axis: [1, 0, 0])
     }
 
     /// Fixed pitch (radians, about the rod's local right axis) giving the rod its diagonal
-    /// "tip-raised" rest angle instead of lying flat horizontal (ADR-079 follow-up). Not derived
-    /// from any live sensor data — a static art-direction offset composed under `yawOnly(from:)` in
-    /// `updateRodPose()`. Positive raises the tip; tune here if it reads as too shallow/steep.
+    /// "tip-raised" angle at the calibrated idle pose instead of lying flat horizontal (ADR-079
+    /// follow-up). A static art-direction offset; positive raises the tip.
     private let rodRestPitch: Float = .pi / 6
-
-    /// Derives the rod's live yaw heading (radians, signed: 0 = forward, + = right, - = left —
-    /// `launchHook(solution:)` clamps this same convention into `castConeHalfAngle`) from the full
-    /// calibration-corrected `RodOrientation` quaternion (ADR-079/ADR-080). Applies the quaternion
-    /// to the scene's fixed forward direction (0, 0, -1) and reads the resulting horizontal
-    /// heading, rather than decomposing the quaternion algebraically — `RodState.orientation` is
-    /// `inverse(reference) * current` (the calibration correction), a quaternion product that
-    /// doesn't cleanly separate back into independent pitch/roll/yaw terms the way raw,
-    /// pre-correction Euler angles would. This is the single source both `updateRodPose()` (the
-    /// rod's visual rotation) and `launchHook(solution:)` (cast direction, ADR-080) read from, so
-    /// the two can never disagree about which way the rod is actually pointing.
-    private func rodYawAngle(from orientation: RodOrientation) -> Float {
-        let full = simd_quatf(
-            ix: Float(orientation.x),
-            iy: Float(orientation.y),
-            iz: Float(orientation.z),
-            r: Float(orientation.w)
-        )
-        let forward = full.act(SIMD3<Float>(0, 0, -1))
-        guard simd_length(SIMD2<Float>(forward.x, forward.z)) > 0.0001 else { return 0 }
-        return -atan2(forward.x, -forward.z)
-    }
-
-    /// Reduces the rod's live yaw heading to a pure rotation about world-up (Y), so the rod root
-    /// turns left/right without tumbling (ADR-079). See `rodYawAngle(from:)` for the derivation.
-    private func yawOnly(from orientation: RodOrientation) -> simd_quatf {
-        simd_quatf(angle: rodYawAngle(from: orientation), axis: [0, 1, 0])
-    }
+    /// Keeps the tip out of the dock at one end, and at the other stops an over-the-shoulder pull
+    /// back before the rod sweeps through the camera.
+    private let rodElevationRange: ClosedRange<Float> = (-15 * .pi / 180)...(110 * .pi / 180)
+    /// 1/seconds: the rod covers most of the way to the phone's pose in about 1/30 s.
+    private let rodFollowRate: Float = 30
+    private var displayedRodHeading: Float = 0
+    private var displayedRodTilt: Float = 0
 
     private func lineTension(for phase: HookPhase) -> Float {
         switch phase {
@@ -1232,7 +1103,14 @@ final class WorldViewModel: ObservableObject {
             return
         }
 
+        // Launched from where the tip rests, not wherever the flick has it this instant: cast
+        // distances are tuned for that height.
+        let heading = Float(rodState.orientation.heading)
+        let swungOrientation = controllerEntity.orientation
+        controllerEntity.orientation = rodRotation(heading: heading, tilt: 0)
         let tipPosition = tipEntity.position(relativeTo: nil)
+        controllerEntity.orientation = swungOrientation
+
         hookEntity.isEnabled = true
         hookEntity.position = tipPosition
         hookEntity.scale = SIMD3<Float>(repeating: 1)  // ADR-075: undo any catch-cutscene scaling
@@ -1240,22 +1118,14 @@ final class WorldViewModel: ObservableObject {
         castLaunchPosition = tipPosition
         let angle = solution.launchAngle
 
-        // Cast direction follows wherever the rod is actually pointing (ADR-080): the same
-        // `rodYawAngle(from:)` that drives the rod's own visual yaw in `updateRodPose()`, not a
-        // geometric vector re-derived from the tip's rendered position. The tip-position approach
-        // this replaced (`tipPosition - controllerEntity.position`) needed an empirical 180°
-        // correction constant to become usable at all — it measured the rig's aim as landing nearly
-        // exactly opposite of forward, a symptom of reading an unreliable secondary signal instead
-        // of the one source of truth. `rodYawAngle(from:)` has no such correction because there is
-        // nothing left for it to compensate for: it's the identical calculation the visible rod
-        // itself rotates by, so "rod points left" and "hook flies left" can't disagree.
-        let rawYawAngle = rodYawAngle(from: rodState.orientation)
-        let clampedYawAngle = max(-castConeHalfAngle, min(castConeHalfAngle, rawYawAngle))
+        // Cast direction follows wherever the rod is actually pointing (ADR-080): the same heading
+        // that turns the visible rod, so "rod points left" and "hook flies left" can't disagree.
+        let clampedYawAngle = max(-castConeHalfAngle, min(castConeHalfAngle, heading))
         let horizontal = SIMD3<Float>(-sin(clampedYawAngle), 0, -cos(clampedYawAngle))
 
         // Captured pre-clamp: `debugCastLandingCoordinate` alone can't distinguish "just past the
         // cone edge" from "wildly off" once clamped, since both land at the same clamped boundary.
-        debugRawAimDegrees = rawYawAngle * 180 / .pi
+        debugRawAimDegrees = heading * 180 / .pi
         debugCorrectedAimDegrees = clampedYawAngle * 180 / .pi
 
         // ADR-116: speed at this power is linearly interpolated between `minPowerSpeed`/
@@ -1295,6 +1165,7 @@ final class WorldViewModel: ObservableObject {
         fishFight.resetForNewCast(castDistance: castDistance)
         bobberBobPhase = 0
         setHookPhase(.hookInWater)
+        hookedFish.water.splash(at: hookEntity.position, strength: 0.3)
         emit(.hookSplash)
     }
 
@@ -1312,13 +1183,10 @@ final class WorldViewModel: ObservableObject {
         // continuing a slow scripted climb toward `hookLiftTargetPosition` first — that climb (at
         // `dockLiftSpeed`, gated behind a further `distance3D > 0.15` closeness check) left the hook
         // visibly hanging/drifting in the air for a beat before landing, reading as the hook
-        // "floating" rather than being decisively hauled in. Snapping straight to the lift target is
-        // an instant, deliberate "yanked up" pop — the catch cutscene's own jump animation (ADR-045/
-        // 047) still sells the "lift" for a caught fish; an empty line simply disappears at the same
-        // instant. Farther out, stay pinned at `waterHeight` and move horizontally only, so reeling
+        // "floating" rather than being decisively hauled in. A caught fish is lifted from right here by
+        // the catch cutscene; an empty line simply disappears. Farther out, stay pinned at `waterHeight` and move horizontally only, so reeling
         // in still reads as the bobber sliding along the water toward the dock before this point.
         if horizontalDistance <= hookLiftDistance {
-            hookEntity.position = hookLiftTargetPosition
             let caughtFish = fishFight.hasFishOnHook
             if caughtFish {
                 // ADR-045: keep the hook enabled and start the catch cutscene instead of
@@ -1328,6 +1196,7 @@ final class WorldViewModel: ObservableObject {
                 fishFight.resolveCatch()
                 beginCatchCutscene(from: hookEntity.position)
                 emit(.catchFish)
+                if fishFight.lastCatchResult?.speciesID == MachineCatch.species.id { sounds.machineCaught() }
                 // ADR-128: Rod has no direct access to `FishRecordStore` — resync the full caught
                 // set (not just this one new ID) so a dropped send can't permanently desync Rod's
                 // local copy from World's.
@@ -1382,243 +1251,62 @@ final class WorldViewModel: ObservableObject {
         }
     }
 
-    /// Starts the catch cutscene (ADR-045): the final reel input that lands the fish triggers a
-    /// brief "jump" moment and a "CATCH!" title, instead of the hook/fish just vanishing the instant
-    /// it arrives at the dock. `hookPhase` is already `.result` by the time this is called (set by
-    /// `reelHook`'s caller), so casting/reeling are locked for the whole cutscene exactly as before.
-    ///
-    /// ADR-068/118: shows a real animated fish in the hook's place, playing that asset's baked
-    /// "Caught" clip — the specific species/entity now matches whichever `FishSpecies` was actually
-    /// rolled (`fishFight.lastCatchResult?.speciesID` looked up against `FishCatalog.all` and
-    /// `caughtFishEntitiesByID`), not always the same hardcoded Mekong Giant Catfish. Falls back to
-    /// animating `hookEntity` alone (this function's pre-ADR-068 behavior) if the lookup misses —
-    /// no result recorded yet, or that species' asset failed to load.
-    ///
-    /// ADR-074: `hookEntity` is **not** disabled when a `caughtFishEntity` is available — it stays
-    /// visible, parked at the fish's mouth (`caughtFishHeadOffset` along the fish's local `-Y`/head
-    /// axis, scaled to match), so the line rigged to it still reads as physically hooked into the
-    /// catch instead of the fish appearing to float free while the hook/line vanish.
+    /// Starts the catch cutscene (ADR-045): the line lifts the fish out of the water where it was
+    /// reeled in, under a "CATCH!" title. `hookPhase` becomes `.result` right after this, so casting
+    /// and reeling are locked for the whole cutscene.
     private func beginCatchCutscene(from position: SIMD3<Float>) {
-        let caughtSpecies = fishFight.lastCatchResult.flatMap { result in
-            FishCatalog.all.first { $0.id == result.speciesID }
-        }
-        caughtFishEntity = caughtSpecies.flatMap { caughtFishEntitiesByID[$0.id] }
-        if let caughtSpecies {
-            caughtFishHeadOffset = caughtFishHeadOffsetRatio * caughtSpecies.authoredLength
-            catchCutsceneOrientationFlipped = caughtSpecies.catchOrientationFlipped
-        }
-
-        if let caughtFishEntity {
-            caughtFishEntity.isEnabled = true
-            caughtFishEntity.position = position
-            caughtFishEntity.orientation = catchCutsceneFishOrientation
-            let lengthMeters = Float((fishFight.lastCatchResult?.length ?? 100) / 100)
-            let authoredLength = caughtSpecies?.authoredLength ?? 2.0
-            let scale = max(lengthMeters / authoredLength, 0.35)
-            caughtFishEntity.scale = SIMD3<Float>(repeating: scale)
-            // ADR-075: also scales the hook sphere itself (fixed-size otherwise, unlike the fish) —
-            // a live screenshot on a small catch showed a full-size hook dwarfing the scaled-down
-            // fish's head, part of the reported "masih agak broken" look. Reset to 1 in `launchHook`
-            // for the next cast.
-            hookEntity?.scale = SIMD3<Float>(repeating: scale)
-            hookEntity?.position = position + SIMD3<Float>(0, caughtFishHeadOffset * scale, 0)
-            if let clip = caughtFishEntity.availableAnimations.first {
-                // Speed is derived, not artistic (ADR-071 — see `catchCutsceneFishAnimationSpeed`'s
-                // own doc comment): this clip was re-authored in Blender (ADR-070/071 handoff) to
-                // already be violent/"ngamuk" on its own terms, so the playback rate here exists
-                // purely to land its authored peak beat inside the slow-motion dip, not to
-                // compensate for a gentle source clip the way ADR-069's old `1.4` did. Kept as
-                // `caughtFishAnimationController` so `updateCatchCutscene` can retarget `.speed`
-                // again once the slow-motion envelope (ADR-070) starts moving through the freeze
-                // phase.
-                let controller = caughtFishEntity.playAnimation(clip)
-                controller.speed = catchCutsceneFishAnimationSpeed
-                caughtFishAnimationController = controller
-            }
-        }
-
-        catchCutscene = CatchCutscene(origin: position)
+        guard let result = fishFight.lastCatchResult else { return }
+        hookedFish.beginLift(speciesID: result.speciesID, lengthInCentimetres: result.length, from: position)
+        wildlife.startle()
         isShowingCatchCutscene = true
         // ADR-122: mutes ambience/reel-fight for the whole cutscene window, not just this one
         // frame — `emit(.catchFish)` right after this call only plays the two catch one-shots.
         sounds.catchCutsceneBegan()
     }
 
-    /// Height above `cutscene.origin` at `elapsed` seconds into the catch cutscene (ADR-045/047) —
-    /// shared by `updateCatchCutscene` (moves whichever entity is playing the cutscene) and
-    /// `updateCameraFollow`'s cutscene branch (ADR-048's push-in needs the same focus point), so the
-    /// two can't drift out of sync. Three phases: ease up to `catchCutsceneJumpHeight` over
-    /// `catchCutsceneRiseDuration`, hold there for `catchCutsceneFreezeDuration` (ADR-047 — a
-    /// continuous up-then-down arc alone read as too quick a blip to register as a deliberate
-    /// "cutscene" moment), then ease back down over `catchCutsceneSettleDuration`.
-    private func catchCutsceneHeight(elapsed: Float) -> Float {
-        let riseEnd = catchCutsceneRiseDuration
-        let freezeEnd = riseEnd + catchCutsceneFreezeDuration
-
-        if elapsed < riseEnd {
-            let t = elapsed / catchCutsceneRiseDuration
-            return sin(t * .pi / 2) * catchCutsceneJumpHeight
-        } else if elapsed < freezeEnd {
-            return catchCutsceneJumpHeight
-        } else {
-            let t = min((elapsed - freezeEnd) / catchCutsceneSettleDuration, 1)
-            return max(cos(t * .pi / 2) * catchCutsceneJumpHeight, 0)
-        }
-    }
-
-    /// ADR-118: applied to whichever species' entity is active, not just Mekong Giant Catfish —
-    /// every species in `FishAssets/`'s `Documentation/Source_Log.md` documents the same "length
-    /// along local Y (head at −Y), dorsal along local Z" export convention, though only Mekong's
-    /// axes were independently re-verified here (`unzip`+`usdcat` on the copied `.usdz`, see
-    /// `fishOrientation(facing:)`'s own doc comment) rather than taken on the source repo's word —
-    /// a live look at each of the other 7 species during the cutscene is the real confirmation this
-    /// still needs.
-    ///
-    /// Fixed vertical "hooked and hanging" pose for `caughtFishEntity` (ADR-073 — ADR-072's
-    /// horizontal `+X`-facing pose was seen live and reported as "ikannya kaya berenang... harusnya
-    /// kepala nya [di atas], vertical" — the fish read as lying flat like an ordinary swim cycle, not
-    /// like a fish hanging from the line by its mouth. Reverses ADR-072's direction: head points
-    /// *up*, not sideways). Head (local `-Y`, per the axis confirmation in `fishOrientation
-    /// (facing:)`'s doc comment) maps to world `+Y`; the fish's local `X` (lateral/width — its
-    /// "thin" dimension) maps to world `Z`, so the camera — which always looks roughly along `-Z`,
-    /// same fixed geometry ADR-072 relied on — sees the fish's broadside silhouette (length +
-    /// height) while it hangs vertically, not a foreshortened head-on view.
-    ///
-    /// Built directly from target basis vectors, not `fishOrientation(facing:)`'s two-step
-    /// shortest-arc-plus-roll-correction construction — that function's roll step is degenerate when
-    /// the facing direction *is* world-up (no distinct "desired up" left to correct toward once
-    /// forward and up are the same vector), so a direct rotation-matrix build sidesteps the issue
-    /// and gives explicit control over the roll instead of leaving it arbitrary.
-    private var catchCutsceneFishOrientation: simd_quatf {
-        let localXTarget = SIMD3<Float>(0, 0, -1)   // fish's lateral/width axis -> world -Z
-        // ADR-120: negated for species whose asset renders head-down under the standard mapping
-        // (`catchCutsceneOrientationFlipped`, set per-catch in `beginCatchCutscene(from:)` — true
-        // for Bluefin Tuna only, "bluefin tuna kebalik orientasinya waktu fish catch"). Recomputing
-        // `localZTarget` from whichever sign is active (not hardcoding it) keeps the rotation
-        // proper/non-mirrored either way, rather than just flipping the fish upside down along the
-        // wrong axis.
-        let localYTarget: SIMD3<Float> = catchCutsceneOrientationFlipped
-            ? SIMD3<Float>(0, 1, 0)
-            : SIMD3<Float>(0, -1, 0)   // fish's body axis -> world -Y (head, at local -Y, ends up at world +Y)
-        // Dorsal (local Z) target computed, not guessed, so the rotation stays proper or (no
-        // mirroring) — cross product of the two chosen columns, matching this rig's right-handed
-        // local axes (confirmed via `upAxis = "Z"`, a direct Blender-convention export).
-        let localZTarget = simd_cross(localXTarget, localYTarget)
-        return simd_quatf(simd_float3x3(columns: (localXTarget, localYTarget, localZTarget)))
-    }
-
-    /// Builds the world-space rotation for `mekong_catfish_caught.usdz` given a desired head
-    /// direction (ADR-069 — "orientasi nya ngikuti arah pancing," the fish should face the rod/line
-    /// direction instead of sitting at its identity bind-pose rotation the whole cutscene). The
-    /// asset's local axes were confirmed by reading its `bindTransforms` directly (`unzip`+`usdcat`
-    /// on the copied `.usdz`, not assumed from the source repo's Blender-side notes, which describe
-    /// pre-export space and don't necessarily survive export unchanged): body length runs along
-    /// local Y (head at Y≈−0.6, tail/caudal fin at Y≈+0.75), dorsal-ventral runs along local Z
-    /// (`Dorsal_Fin` at Z≈+0.1, `Anal_Fin` at Z≈−0.1) — this file's `upAxis = "Z"`, i.e. it's a
-    /// direct Blender-convention USD export, not glTF's Y-up-converted axis layout.
-    ///
-    /// Two-step construction rather than a single basis-matrix build, to sidestep handedness
-    /// mistakes: first rotate local head (`-Y`) to `forward` via the shortest-arc rotation
-    /// (`simd_quatf(from:to:)`), which leaves an arbitrary roll around that axis; then correct the
-    /// roll so the dorsal fin (local `+Z`) ends up as close to world-up as geometrically possible,
-    /// instead of whatever roll the shortest-arc step happened to produce — otherwise the fish can
-    /// end up sideways or upside down while still technically "facing" the right direction.
-    private func fishOrientation(facing forward: SIMD3<Float>) -> simd_quatf {
-        guard simd_length(forward) > 0.0001 else { return simd_quatf(angle: 0, axis: [0, 1, 0]) }
-        let forwardDirection = simd_normalize(forward)
-
-        let headAxis = SIMD3<Float>(0, -1, 0)
-        let dorsalAxis = SIMD3<Float>(0, 0, 1)
-        let alignHead = simd_quatf(from: headAxis, to: forwardDirection)
-
-        let rotatedDorsal = alignHead.act(dorsalAxis)
-        let worldUp = SIMD3<Float>(0, 1, 0)
-        let desiredUp = worldUp - forwardDirection * simd_dot(worldUp, forwardDirection)
-        let currentUp = rotatedDorsal - forwardDirection * simd_dot(rotatedDorsal, forwardDirection)
-        guard simd_length(desiredUp) > 0.0001, simd_length(currentUp) > 0.0001 else { return alignHead }
-
-        let d = simd_normalize(desiredUp)
-        let c = simd_normalize(currentUp)
-        let rollAngle = atan2(simd_dot(simd_cross(c, d), forwardDirection), simd_dot(c, d))
-        let roll = simd_quatf(angle: rollAngle, axis: forwardDirection)
-        return roll * alignHead
-    }
-
-    /// Real-time-to-"story"-time dilation factor at `elapsed` seconds of story time into the
-    /// cutscene. `1` (normal speed) during the rise phase; inside the freeze phase (ADR-070 — "ada
-    /// slowmotion ketika di cut scene ketangkep, jadi beneran kaya game mancing") and, separately,
-    /// inside the settle phase (ADR-074 — "ketika cut scene catch udah mau beres, tambahin slow
-    /// motion ikan nya," a second dip right as the cutscene is about to finish), eases down to
-    /// `catchCutsceneSlowMotionFactor` over the first `catchCutsceneSlowMotionEaseFraction` of
-    /// *that* phase's own window, holds there through the middle, then eases back up to `1` over the
-    /// same fraction at the end of that phase — an abrupt on/off at a phase boundary would read as a
-    /// jump cut in and out of bullet-time rather than a deliberate slow-down/speed-up. Both dips
-    /// reuse the same shape/constants rather than each having their own, for a consistent feel.
-    private func catchCutsceneTimeDilation(elapsed: Float) -> Float {
-        let riseEnd = catchCutsceneRiseDuration
-        let freezeEnd = riseEnd + catchCutsceneFreezeDuration
-        let settleEnd = freezeEnd + catchCutsceneSettleDuration
-
-        let phaseStart: Float
-        let phaseDuration: Float
-        if elapsed >= riseEnd, elapsed < freezeEnd {
-            phaseStart = riseEnd
-            phaseDuration = catchCutsceneFreezeDuration
-        } else if elapsed >= freezeEnd, elapsed < settleEnd {
-            phaseStart = freezeEnd
-            phaseDuration = catchCutsceneSettleDuration
-        } else {
-            return 1
-        }
-
-        let phaseProgress = (elapsed - phaseStart) / phaseDuration
-        let rampIn = min(phaseProgress / catchCutsceneSlowMotionEaseFraction, 1)
-        let rampOut = min((1 - phaseProgress) / catchCutsceneSlowMotionEaseFraction, 1)
-        let envelope = min(rampIn, rampOut)
-        return 1 - envelope * (1 - catchCutsceneSlowMotionFactor)
-    }
-
-    /// Drives whichever entity is standing in for the catch cutscene (ADR-045/047/049) through the
-    /// `catchCutsceneHeight(elapsed:)` motion at the XZ it already arrived at. Prefers
-    /// `caughtFishEntity` (the real animated fish, ADR-068); falls back to the placeholder
-    /// `hookEntity` sphere if the asset failed to load, so the cutscene still plays *something*
-    /// rather than nothing. `cutscene.elapsed` (the "story clock") now advances at
-    /// `deltaTime * catchCutsceneTimeDilation(elapsed:)` (ADR-070/074) rather than raw `deltaTime` —
-    /// the fish's own animation is retargeted to the same dilation each frame, so the position/camera
-    /// motion and the struggle animation all visibly slow down and speed back up together, instead
-    /// of only one of them.
     private func updateCatchCutscene(deltaTime: Float) {
-        guard var cutscene = catchCutscene else { return }
-
-        let dilation = catchCutsceneTimeDilation(elapsed: cutscene.elapsed)
-        cutscene.elapsed += deltaTime * dilation
-        caughtFishAnimationController?.speed = catchCutsceneFishAnimationSpeed * dilation
-
-        let position = cutscene.origin
-            + SIMD3<Float>(0, catchCutsceneHeight(elapsed: cutscene.elapsed), 0)
-
-        if let caughtFishEntity, caughtFishEntity.isEnabled {
-            caughtFishEntity.position = position
-            caughtFishEntity.orientation = catchCutsceneFishOrientation
-            // ADR-074: keeps the hook parked at the fish's mouth every frame, not just at the
-            // cutscene's start, so it tracks the fish through the whole rise/freeze/settle motion.
-            hookEntity?.position = position + SIMD3<Float>(0, caughtFishHeadOffset * caughtFishEntity.scale.y, 0)
-        } else {
-            hookEntity?.position = position
-        }
-
-        guard cutscene.elapsed >= catchCutsceneTotalDuration else {
-            catchCutscene = cutscene
-            return
-        }
-
-        catchCutscene = nil
-        hookEntity?.isEnabled = false
-        caughtFishEntity?.isEnabled = false
-        caughtFishAnimationController = nil
+        let isPlaying = hookedFish.advanceLift(deltaTime: deltaTime)
+        hookEntity?.orientation = simd_quatf(from: [0, 1, 0], to: hookedFish.lineDirection)
+        hookEntity?.position = hookedFish.mouth + hookedFish.lineDirection * bobberDraught * hookedFish.hookScale
+        guard !isPlaying, isShowingCatchCutscene else { return }
         isShowingCatchCutscene = false
         sounds.catchCutsceneEnded()
     }
+
+    /// Shows the fish behind the bobber while it's on the hook, and lets the bobber move the water.
+    private func updateHookedFish(deltaTime: Float) {
+        defer {
+            hookedFish.water.update(deltaTime: deltaTime)
+            hookedFish.updateUnderwater(eye: playerCamera, deltaTime: deltaTime)
+        }
+        guard let hookEntity, hookEntity.isEnabled else { return }
+
+        switch hookPhase {
+        case .fishOnHook, .reeling:
+            guard let catchInProgress = fishFight.catchInProgress else { return }
+            hookedFish.tow(
+                speciesID: catchInProgress.speciesID,
+                lengthInCentimetres: catchInProgress.length,
+                behind: hookEntity.position,
+                towards: dockAnchorPosition,
+                struggle: fishFight.lineTension,
+                deltaTime: deltaTime
+            )
+        case .hookInWater:
+            hookedFish.hide()
+            let bob = (hookEntity.position.y - lastBobberHeight) * 0.6
+            hookedFish.water.stir(at: hookEntity.position, radius: 0.09, by: min(0.03, max(-0.03, bob)))
+        case .idle, .flying:
+            hookedFish.hide()
+        case .result:
+            break
+        }
+        hookEntity.scale = SIMD3(repeating: hookedFish.hookScale)
+        lastBobberHeight = hookEntity.position.y
+    }
+
+    private var lastBobberHeight: Float = 0
+    private var presenterKeys: SecretKeys?
 
     private func handle(_ message: NetworkMessage) {
         switch message {

@@ -37,13 +37,14 @@ CtSPoC/
     ├── Gameplay/        # FishFightController, FishCatalog, FishCatchResult, FishRecordStore
     ├── Audio/           # SoundManager, FishingSounds (ADR-040) — World-only SFX, mirrors Rod's Haptics
     ├── Transport/       # CoreBluetooth host (World = BLE central)
+    ├── Reality/         # scene building, water, ripples, line, hooked fish (HookedFishScene, UnderwaterView, CaughtFish, CaughtMachine), animals (Wildlife)
     ├── Support/         # Theme.swift — shared color/font tokens, ShadowedLabel (ADR-087)
     ├── Fonts/           # Fredoka-Regular.ttf, Fredoka-Bold.ttf (see ATSApplicationFontsPath below)
     ├── Views/CastMeterView.swift, LineTensionView.swift, ResultView.swift, CreditsView.swift,
     │   TutorialView.swift (tap-to-advance overlay shown over ContentView on first "Start Fishing")
     └── Assets/Rod.usdz, Assets/SFX/ (ui_click.wav, cast_throw.wav, hook_splash.wav,
-        fish_interested_loop.wav, fish_bite.wav, reel_loop.wav, catch_splash.wav, ambience_lake.mp3,
-        idle.wav, reel_fight.wav)
+        fish_interested_loop.wav, fish_bite.wav, reel_loop.wav, catch_splash.wav, ambience_*.m4a,
+        duck_/duckling_/flock_/heron_ calls, idle.wav, reel_fight.wav)
 ```
 
 Custom fonts (`Theme.fredoka`/`fredokaBold`, ADR-087) are registered via both `UIAppFonts` (iOS) and
@@ -130,12 +131,20 @@ CoreMotion -> MotionManager -> RodMotionInterpreter
 
 Calibration is owned by the Rod motion layer and `Shared` motion models; World
 must remain unaware of calibration state and must never apply a calibration
-offset or reconstruct it from Euler values. Calibration captures an Idle
-`RodOrientation` reference and applies `inverse(reference) * current` every
-frame. `MotionPose` holds only raw pitch/roll/yaw; `RodOrientation` is the
+offset or reconstruct it from Euler values. Calibration captures an Idle pose;
+every frame, `RodMotionInterpreter` outputs how far the phone turned and tilted
+from it. `MotionPose` holds only raw pitch/roll/yaw; `RodOrientation` is the
 renderer-facing normalized quaternion contract; calibration preview and
 runtime consume the same corrected pipeline. Gameplay may use relative pose,
 but renderer orientation always comes from `RodState.orientation`.
+`MotionCalibrator` (Shared) ends each calibration step by recognizing the
+gesture; no step is ended by a button. CoreMotion's yaw zero changes every
+session, so Rod recenters a saved profile's yaw on "Start Fishing".
+
+World alone decides which Rod to connect to (`RodPairingPolicy` in Shared). A
+free Rod accepts any World and keeps no allowlist of its own; a Rod is
+recognized by its advertised name ("Rod 427"), not only by its Bluetooth
+identifier.
 
 The no-button casting phases are:
 
@@ -163,12 +172,11 @@ NI-driven rod positioning without a new ADR. Cast direction, power, and
 distance must never overwrite rod spatial position or orientation.
 
 World's `updateRodPose()` maintains a fixed camera-relative controller offset
-(ADR-019) and applies only the yaw component of `RodState.orientation`
-(ADR-079) — the rod root turns left/right but never tumbles on pitch/roll,
-matching how a real rod moves in an angler's hands — plus a fixed,
-sensor-independent `rodRestPitch` composed under that yaw so the rod reads as
-diagonally held rather than flat horizontal. `updateRodPose()` may update only
-that fixed offset and `RodState.orientation`; it must not read cast distance
+(ADR-019) and turns and tilts the rod exactly as far as the phone moved, read
+from `RodState.orientation` (`heading`, `tilt`), on top of a fixed
+`rodRestPitch`. Rolling the phone to reel must never move the rod (ADR-079):
+`RodPoseTracker` in Shared leaves roll out of that orientation and holds both
+values while the phone is rolled. `updateRodPose()` must not read cast distance
 or cast direction. `launchHook()`, flying simulation, and reeling own hook
 movement. Hook reset must not modify the rod root.
 
@@ -206,10 +214,35 @@ Flying -> Splash -> Searching -> Interested -> Bite -> Fight -> Catch/Escape
   through rhythm and intensity; World decides the gameplay event and Rod only
   renders the typed feedback.
 - The catch cutscene (ADR-045–ADR-077 era) is a fixed ~5-second, non-skippable
-  World presentation state: camera cuts in, the fish leaps and holds at the
-  peak with a slow-motion dip, then settles, with a "CATCH!" title and HUD
-  fade — before the result screen (fish name, weight, length, stars, coins,
-  new-record status).
+  World presentation state: camera cuts in, the line lifts the fish out of the
+  water by its mouth, it hangs there with a slow-motion dip, then settles, with
+  a "CATCH!" title and HUD fade — before the result screen (fish name, weight,
+  length, stars, coins, new-record status). The fish keeps hanging there behind
+  the result until `hookedFish.hide()`, and the camera makes room for the text on
+  the left, so `ResultView` has no scrim and no card.
+- The hook always leads and the fish follows it: `HookedFishScene` places the
+  mouth at the hook during both the fight and the catch, and the line stays
+  visible. `CaughtFish` measures mouth, tail, and length from each asset's own
+  skeleton and mesh, because the assets do not share an origin; do not add
+  per-species offsets. The `*_caught` clips are only for a fish hanging on the
+  line: three of them roll the body by about 40 degrees, so in the water the
+  fish swims by bending its spine, back up.
+- During the fight the fish is below the surface. The lake is opaque, so
+  `UnderwaterView` renders a second copy of the fish from the same eye into a
+  texture, and `belowSurface` in `WaterShader.metal` looks it up with refraction
+  and murk. The texture sits in the water material's specular slot;
+  `custom.value` is (depth, 0, tan half width, tan half height), depth 0 = off.
+  It is taller than the screen on purpose, because water bends the view down.
+- `MachineCatch` is a hidden catch for 97KoboLab: 1 bite in 97, or the next bite
+  after typing 9 then 7 on the Mac. It is not in `FishCatalog`, because Rod's
+  album and the fish log list everything there, and it counts towards no record
+  and no tier.
+- Everything that touches the lake goes through `WaterEffects` (droplets, drips,
+  rings). The area covered by `WaterRipples` (`origin`, `size`) is repeated in
+  `WaterShader.metal`; change both together.
+- The animals (`Wildlife`) and their calls are scenery and never affect the fishing. Calls go through
+  `FishingSounds.wildlifeCalled`, so they fall silent with the ambience: in the menu and during the
+  catch cutscene. Ambience stays ambience: no melody in it.
 - Fish selection is data-driven: species own weight/length/resistance ranges,
   value, and difficulty; biome, water type, equipment, bait, and difficulty
   feed a probability table. Equipment tier unlocks larger fish pools.

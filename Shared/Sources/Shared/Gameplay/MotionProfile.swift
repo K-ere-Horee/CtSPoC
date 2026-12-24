@@ -64,13 +64,40 @@ public struct MotionPose: Codable, Sendable, Equatable {
     }
 }
 
+extension MotionPose {
+    func distance(to other: MotionPose) -> Double {
+        let pitch = Self.wrapped(pitch - other.pitch)
+        let roll = Self.wrapped(roll - other.roll)
+        let yaw = Self.wrapped(yaw - other.yaw)
+        return sqrt((pitch * pitch) + (roll * roll) + (yaw * yaw))
+    }
+
+    /// Averages directions rather than raw numbers, so samples on both sides of ±180° don't
+    /// average out to 0°.
+    static func mean(of poses: [MotionPose]) -> MotionPose {
+        func mean(_ angle: KeyPath<MotionPose, Double>) -> Double {
+            atan2(
+                poses.map { sin($0[keyPath: angle]) }.reduce(0, +),
+                poses.map { cos($0[keyPath: angle]) }.reduce(0, +)
+            )
+        }
+        return MotionPose(pitch: mean(\.pitch), roll: mean(\.roll), yaw: mean(\.yaw))
+    }
+
+    static func wrapped(_ angle: Double) -> Double {
+        var value = angle.truncatingRemainder(dividingBy: .pi * 2)
+        if value > .pi { value -= .pi * 2 }
+        if value < -.pi { value += .pi * 2 }
+        return value
+    }
+}
+
 /// Backward-compatible name for existing Rod state and UI code.
 public typealias RodMotionPose = MotionPose
 
 public struct MotionProfile: Codable, Sendable, Equatable {
     public var isComplete: Bool
     public var idlePose: MotionPose
-    public var calibrationReference: RodOrientation
     public var castPose: MotionPose
     public var reelPose: MotionPose
     public var castAcceleration: Double
@@ -82,7 +109,6 @@ public struct MotionProfile: Codable, Sendable, Equatable {
     public init(
         isComplete: Bool = false,
         idlePose: MotionPose = MotionPose(pitch: 0, roll: 0, yaw: 0),
-        calibrationReference: RodOrientation = .identity,
         castPose: MotionPose = MotionPose(pitch: 0, roll: 0, yaw: 0),
         reelPose: MotionPose = MotionPose(pitch: 0, roll: 0, yaw: 0),
         castAcceleration: Double = 0,
@@ -93,7 +119,6 @@ public struct MotionProfile: Codable, Sendable, Equatable {
     ) {
         self.isComplete = isComplete
         self.idlePose = idlePose
-        self.calibrationReference = calibrationReference
         self.castPose = castPose
         self.reelPose = reelPose
         self.castAcceleration = castAcceleration

@@ -30,23 +30,16 @@ struct CreditsView: View {
                     .font(.fredokaBold(28))
                     .foregroundStyle(Theme.buttonLabel)
 
-                VStack(spacing: 20) {
-                    ForEach(Self.entries, id: \.role) { entry in
-                        VStack(spacing: 6) {
-                            Text(entry.role)
-                                .font(.fredokaBold(16))
-                                .foregroundStyle(Theme.buttonLabel)
-                            ForEach(entry.names, id: \.self) { name in
-                                Text(name)
-                                    .font(.fredoka(16))
-                                    .foregroundStyle(Theme.buttonLabel.opacity(0.8))
-                            }
-                        }
+                ScrollView {
+                    VStack(spacing: 40) {
+                        team
+                        assets
                     }
+                    .frame(maxWidth: 960)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 24)
+                    .frame(maxWidth: .infinity)
                 }
-                .multilineTextAlignment(.center)
-
-                Spacer()
 
                 Button(action: onBack) {
                     ShadowedLabel(
@@ -63,6 +56,87 @@ struct CreditsView: View {
                 .padding(.bottom, 24)
             }
             .padding(.top, 60)
+        }
+    }
+
+    private var team: some View {
+        VStack(spacing: 20) {
+            ForEach(Self.entries, id: \.role) { entry in
+                VStack(spacing: 6) {
+                    Text(entry.role)
+                        .font(.fredokaBold(16))
+                        .foregroundStyle(Theme.buttonLabel)
+                    ForEach(entry.names, id: \.self) { name in
+                        Text(name)
+                            .font(.fredoka(16))
+                            .foregroundStyle(Theme.buttonLabel.opacity(0.8))
+                    }
+                }
+            }
+        }
+        .multilineTextAlignment(.center)
+    }
+
+    private var assets: some View {
+        VStack(spacing: 28) {
+            Text("Third-Party Assets")
+                .font(.fredokaBold(22))
+                .foregroundStyle(Theme.buttonLabel)
+
+            ForEach(AssetCredits.groups) { group in
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(group.name)
+                        .font(.fredokaBold(16))
+                        .foregroundStyle(Theme.buttonLabel)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 260), spacing: 24, alignment: .topLeading)],
+                        alignment: .leading,
+                        spacing: 16
+                    ) {
+                        ForEach(group.credits) { AssetCreditRow(credit: $0) }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            VStack(alignment: .leading, spacing: 16) {
+                Text(AssetCredits.modificationNotice)
+                Text(AssetCredits.threeJSLicense)
+            }
+            .font(.fredoka(12))
+            .foregroundStyle(Theme.buttonLabel.opacity(0.7))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct AssetCreditRow: View {
+    let credit: AssetCredit
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(credit.title)
+                .font(.fredokaBold(15))
+                .foregroundStyle(Theme.buttonLabel)
+            Text("by \(credit.author)")
+                .font(.fredoka(14))
+                .foregroundStyle(Theme.buttonLabel.opacity(0.8))
+            HStack(spacing: 12) {
+                link(credit.source, to: credit.url)
+                link(credit.license.name, to: credit.license.url)
+            }
+            .font(.fredoka(13))
+            .foregroundStyle(Theme.buttonLabel.opacity(0.8))
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func link(_ label: String, to url: URL?) -> some View {
+        if let url {
+            Link(destination: url) { Text(label).underline() }
+        } else {
+            Text(label)
         }
     }
 }
