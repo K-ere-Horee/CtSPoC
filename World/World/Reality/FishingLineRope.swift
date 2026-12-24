@@ -39,7 +39,7 @@ final class FishingLineRope {
     /// Constraint-relaxation passes per frame. More = stiffer/straighter; fewer = ropier.
     private let iterations = 6
 
-    init(segmentCount: Int = 12, totalRestLength: Float = 2.2, thickness: Float = 0.03) {
+    init(segmentCount: Int = 12, totalRestLength: Float = 2.2) {
         self.segmentCount = segmentCount
         self.segmentRestLength = totalRestLength / Float(segmentCount)
         self.points = Array(repeating: .zero, count: segmentCount + 1)
@@ -51,11 +51,11 @@ final class FishingLineRope {
         var segments: [ModelEntity] = []
         segments.reserveCapacity(segmentCount)
         for _ in 0..<segmentCount {
-            // Base box is 1 unit tall along +Y; `update` scales Y to each segment's live length.
+            // Unit box: `update` scales Y to each segment's live length and X/Z to its width.
             // `UnlitMaterial` so the thin line reads consistently against both water and sky.
             let box = ModelEntity(
-                mesh: .generateBox(size: [thickness, 1, thickness]),
-                materials: [UnlitMaterial(color: .lightGray)]
+                mesh: .generateBox(size: 1),
+                materials: [UnlitMaterial(color: NSColor(white: 0.93, alpha: 1))]
             )
             root.addChild(box)
             segments.append(box)
@@ -95,9 +95,17 @@ final class FishingLineRope {
         initialized = true
     }
 
+    /// Real monofilament is under a millimetre: invisible across the lake, while a fixed thicker box
+    /// turns into a beam next to the follow camera. Width follows distance instead, which keeps the
+    /// line about two pixels wide on screen, with a floor for the part right in front of the lens.
+    private static func width(atDistance distance: Float) -> Float {
+        max(0.0025, distance * 0.0016)
+    }
+
     /// One physics + render step. `hook` is the hook's world position while a hook is out, or `nil`
-    /// while idle (the far end then hangs free under gravity).
-    func update(tip: SIMD3<Float>, hook: SIMD3<Float>?, deltaTime: Float) {
+    /// while idle (the far end then hangs free under gravity). `viewer` is the camera position, used
+    /// only to pick each segment's width.
+    func update(tip: SIMD3<Float>, hook: SIMD3<Float>?, viewer: SIMD3<Float>, deltaTime: Float) {
         let restingEnd = tip + SIMD3<Float>(0, -segmentRestLength * Float(segmentCount), 0)
         if !initialized {
             seed(tip: tip, end: hook ?? restingEnd)
@@ -145,9 +153,11 @@ final class FishingLineRope {
             let reference: SIMD3<Float> = abs(direction.y) < 0.99 ? [0, 1, 0] : [1, 0, 0]
             let xAxis = simd_normalize(simd_cross(reference, direction))
             let zAxis = simd_cross(xAxis, direction)
-            segments[i].position = (a + b) * 0.5
+            let center = (a + b) * 0.5
+            segments[i].position = center
             segments[i].orientation = simd_quatf(simd_float3x3(columns: (xAxis, direction, zAxis)))
-            segments[i].scale = [1, length, 1]
+            let width = Self.width(atDistance: simd_distance(center, viewer))
+            segments[i].scale = [width, length, width]
         }
     }
 }

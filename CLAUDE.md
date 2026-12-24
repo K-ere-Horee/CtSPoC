@@ -37,13 +37,14 @@ CtSPoC/
     ├── Gameplay/        # FishFightController, FishCatalog, FishCatchResult, FishRecordStore
     ├── Audio/           # SoundManager, FishingSounds (ADR-040) — World-only SFX, mirrors Rod's Haptics
     ├── Transport/       # CoreBluetooth host (World = BLE central)
+    ├── Reality/         # scene building, water, ripples, line, hooked fish (HookedFishScene, UnderwaterView, CaughtFish, CaughtMachine), animals (Wildlife)
     ├── Support/         # Theme.swift — shared color/font tokens, ShadowedLabel (ADR-087)
     ├── Fonts/           # Fredoka-Regular.ttf, Fredoka-Bold.ttf (see ATSApplicationFontsPath below)
     ├── Views/CastMeterView.swift, LineTensionView.swift, ResultView.swift, CreditsView.swift,
     │   TutorialView.swift (tap-to-advance overlay shown over ContentView on first "Start Fishing")
     └── Assets/Rod.usdz, Assets/SFX/ (ui_click.wav, cast_throw.wav, hook_splash.wav,
-        fish_interested_loop.wav, fish_bite.wav, reel_loop.wav, catch_splash.wav, ambience_lake.mp3,
-        idle.wav, reel_fight.wav)
+        fish_interested_loop.wav, fish_bite.wav, reel_loop.wav, catch_splash.wav, ambience_*.m4a,
+        duck_/duckling_/flock_/heron_ calls, idle.wav, reel_fight.wav)
 ```
 
 Custom fonts (`Theme.fredoka`/`fredokaBold`, ADR-087) are registered via both `UIAppFonts` (iOS) and
@@ -206,10 +207,35 @@ Flying -> Splash -> Searching -> Interested -> Bite -> Fight -> Catch/Escape
   through rhythm and intensity; World decides the gameplay event and Rod only
   renders the typed feedback.
 - The catch cutscene (ADR-045–ADR-077 era) is a fixed ~5-second, non-skippable
-  World presentation state: camera cuts in, the fish leaps and holds at the
-  peak with a slow-motion dip, then settles, with a "CATCH!" title and HUD
-  fade — before the result screen (fish name, weight, length, stars, coins,
-  new-record status).
+  World presentation state: camera cuts in, the line lifts the fish out of the
+  water by its mouth, it hangs there with a slow-motion dip, then settles, with
+  a "CATCH!" title and HUD fade — before the result screen (fish name, weight,
+  length, stars, coins, new-record status). The fish keeps hanging there behind
+  the result until `hookedFish.hide()`, and the camera makes room for the text on
+  the left, so `ResultView` has no scrim and no card.
+- The hook always leads and the fish follows it: `HookedFishScene` places the
+  mouth at the hook during both the fight and the catch, and the line stays
+  visible. `CaughtFish` measures mouth, tail, and length from each asset's own
+  skeleton and mesh, because the assets do not share an origin; do not add
+  per-species offsets. The `*_caught` clips are only for a fish hanging on the
+  line: three of them roll the body by about 40 degrees, so in the water the
+  fish swims by bending its spine, back up.
+- During the fight the fish is below the surface. The lake is opaque, so
+  `UnderwaterView` renders a second copy of the fish from the same eye into a
+  texture, and `belowSurface` in `WaterShader.metal` looks it up with refraction
+  and murk. The texture sits in the water material's specular slot;
+  `custom.value` is (depth, 0, tan half width, tan half height), depth 0 = off.
+  It is taller than the screen on purpose, because water bends the view down.
+- `MachineCatch` is a hidden catch for 97KoboLab: 1 bite in 97, or the next bite
+  after typing 9 then 7 on the Mac. It is not in `FishCatalog`, because Rod's
+  album and the fish log list everything there, and it counts towards no record
+  and no tier.
+- Everything that touches the lake goes through `WaterEffects` (droplets, drips,
+  rings). The area covered by `WaterRipples` (`origin`, `size`) is repeated in
+  `WaterShader.metal`; change both together.
+- The animals (`Wildlife`) and their calls are scenery and never affect the fishing. Calls go through
+  `FishingSounds.wildlifeCalled`, so they fall silent with the ambience: in the menu and during the
+  catch cutscene. Ambience stays ambience: no melody in it.
 - Fish selection is data-driven: species own weight/length/resistance ranges,
   value, and difficulty; biome, water type, equipment, bait, and difficulty
   feed a probability table. Equipment tier unlocks larger fish pools.

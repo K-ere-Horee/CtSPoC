@@ -2,106 +2,86 @@
 //  WaterShader.metal
 //  World
 //
-//  Real-time water shader for `water_surface.usdz`, per the asset repo's explicit follow-up
-//  task (FishAssets/Environment/Documentation/Source_Log.md, Asset 2: "animated normals, two
-//  layers, differing scale+direction; ripple displacement — the 1.33m grid exists to carry it;
-//  refraction + depth fade; specular tuned to the golden-hour sun").
+//  Lake surface. Everything is computed from world position: `water_surface.usdz` is authored Z-up,
+//  so its model space has the water plane in XY. The previous version treated model Y as up, which
+//  slid the waves sideways and froze the depth gradient at one value.
 //
-//  Ripple **detail** now comes from a real, sourced normal-map texture (`water_normal.jpg`, see
-//  `WaterMaterial.swift` for provenance/license), not purely-analytic sine waves — after repeated
-//  procedural attempts (regular sine-wave normals, then a fake reflection pattern keyed to the
-//  camera's own position) kept reading as visibly synthetic, the user asked directly: "can we use
-//  free water texture instead?" Three independently-scrolling/tiled samples of the same normal map
-//  (originally two — a third was added in a later pass to break up residual visible repetition
-//  without raising overall bumpiness, see `waterSurfaceShader`) are combined for ripple detail, the
-//  classic technique (used, among many other places, in three.js's own reference water shader — the
-//  same repo this texture is sourced from). Large-scale
-//  swell **displacement** (actual vertex movement, not just shading) is still analytic — a
-//  procedural low-frequency sine sum is the right tool for slow, big, smooth undulation, and no
-//  texture is needed for that part.
+//  Textures bound by `WaterMaterial`:
+//    base_color  lake_reflection  panorama of the far bank and sky, captured from the lake's centre
+//    normal      water_normal     tileable ripples (three.js waternormals, MIT)
+//    custom      lake_map         distance to the shoreline, baked in Blender with the terrain
+//    emissive    simulated ripples: slope (rg), foam (b), height (a); see `WaterRipples.swift`
+//    specular    the fish on the line, drawn from the player's eye; see `UnderwaterView.swift`
 //
-//  True screen-space refraction of the underwater terrain and a real depth-buffer compare for
-//  depth fade are not exposed at this material-system level (per the surface-shader API below —
-//  there is no "sample what's behind this fragment" primitive). Depth fade is approximated with
-//  a world-position-based color gradient using the lake's own authored depth profile (shallow
-//  ~0.6m shelf near the dock at worldPos.z ~ 0..10, grading to the ~11m open basin by
-//  worldPos.z ~ -30) — a stand-in, not the real thing, exactly as flagged as acceptable.
-//
-//  A true planar mirror reflection (rendering the scene from a camera mirrored across the water
-//  plane into a texture, sampled here) would show actual tree/terrain shapes — not attempted, a
-//  meaningfully bigger engineering task (second offscreen camera pass, no existing infrastructure
-//  for it in this codebase) than anything in this file. What's here instead reflects the real sky
-//  texture (sampled by the true reflection vector's angle) plus a subtle shoreline-color hint.
+//  The surface stays opaque. RealityKit gives a surface shader no access to the scene behind it, so
+//  shallows are painted from `lake_map`, and a fish below the surface comes in as a texture.
 //
 
 #include <RealityKit/RealityKit.h>
 #include <metal_stdlib>
+#include "WaterSwell.h"
 
 using namespace metal;
 
 namespace {
 
-/// One sine wave term: direction (in the water plane), wavelength, amplitude, and phase speed.
-struct WaveTerm {
-    float2 direction;
-    float wavelength;
-    float amplitude;
-    float speed;
-};
+constexpr sampler tiled(coord::normalized, address::repeat, filter::linear, mip_filter::linear, max_anisotropy(8));
+constexpr sampler clamped(coord::normalized, address::clamp_to_edge, filter::linear);
+constexpr sampler panorama(coord::normalized, s_address::repeat, t_address::clamp_to_edge, filter::linear, mip_filter::linear);
 
-inline void accumulateWave(WaveTerm term, float2 p, float t, thread float &height, thread float2 &slope)
+constant float2 lakeCenter = float2(0.0, -12.0);
+constant float bankRadius = 33.0;
+// Horizontal direction towards the sun, from `EnvironmentSceneBuilder.sunAzimuthDegrees`.
+constant float2 sunAcross = float2(-0.707, 0.707);
+
+// Must match `WaterRipples.origin` and `.size`.
+constant float2 rippleOrigin = float2(-16.0, -37.0);
+constant float rippleSize = 32.0;
+
+/// Follows a mirrored ray to the bank, then looks that point up in the panorama. Slightly blurred: the
+/// panorama is a still image, and its leaf edges would stand out in moving water.
+inline half3 reflectedBank(texture2d<half> panoramaMap, float2 p, float3 mirrored)
 {
-    float2 dir = normalize(term.direction);
-    float k = 2.0 * M_PI_F / term.wavelength;
-    float phase = dot(dir, p) * k - t * term.speed;
-    height += term.amplitude * sin(phase);
-    float dHeightDPhase = term.amplitude * k * cos(phase);
-    slope += dir * dHeightDPhase;
+    float2 origin = p - lakeCenter;
+    float a = max(dot(mirrored.xz, mirrored.xz), 1e-4);
+    float b = dot(origin, mirrored.xz);
+    float c = min(dot(origin, origin) - bankRadius * bankRadius, -1.0);
+    float3 hit = float3(origin.x, 0.0, origin.y) + mirrored * ((-b + sqrt(b * b - a * c)) / a);
+    float longitude = atan2(hit.x, -hit.z);
+    float latitude = atan2(hit.y, length(hit.xz));
+    float2 uv = float2(longitude / (2.0 * M_PI_F) + 0.5, 1.0 - sqrt(saturate(latitude / M_PI_2_F)));
+    return panoramaMap.sample(panorama, uv, level(2.2)).rgb;
 }
 
-/// Two coarse "swell" waves only — real vertex displacement, slow/large-scale undulation. Fine
-/// ripple detail is no longer analytic (see file header) — it comes from `water_normal.jpg`
-/// instead, sampled in the surface shader.
-inline float waterHeightField(float2 p, float t, thread float2 &slope)
+inline float2 ripple(texture2d<half> map, float2 p, float2 drift, float t)
 {
-    float height = 0.0;
-    slope = float2(0.0);
-    // Amplitudes halved from the first pass (0.06/0.035 -> 0.03/0.018): user feedback ("the
-    // animation waves... still look odd and unnatural") against a Blender reference render showing
-    // a much calmer surface — a stocked pond shouldn't have visibly rolling swell, only gentle,
-    // slow undulation.
-    accumulateWave(WaveTerm{ float2(0.8, 0.6), 6.0, 0.03, 0.62 }, p, t, height, slope);
-    accumulateWave(WaveTerm{ float2(-0.5, 0.85), 3.7, 0.018, 0.68 }, p, t, height, slope);
-    return height;
+    return float2(realitykit::unpack_normal(map.sample(tiled, p + drift * t).rgb).xy);
+}
+
+/// Follows the line of sight down to the fish, bent by the ripples, and returns its light with the
+/// colour and contrast the water takes away. Alpha is how much of it gets through.
+inline half4 belowSurface(texture2d<half> map, float4x4 worldToView, float3 position, float3 view, float2 slope, float4 look)
+{
+    if (look.x <= 0.0) { return half4(0.0h); }
+    float3 down = refract(-view, normalize(float3(slope.x * 0.16, 1.0, slope.y * 0.16)), 0.75);
+    float path = look.x / max(-down.y, 0.3);
+    float3 seen = (worldToView * float4(position + down * path, 1.0)).xyz;
+    float2 uv = 0.5 + 0.5 * float2(seen.x, -seen.y) / (-seen.z * look.zw);
+    if (any(uv < 0.0) || any(uv > 1.0)) { return half4(0.0h); }
+    half4 fish = map.sample(clamped, uv);
+    half clarity = half(0.92 * exp(-0.42 * path));
+    return half4(fish.rgb * half3(exp(-path * float3(0.75, 0.17, 0.11))), fish.a) * clarity;
 }
 
 }
 
-/// Geometry modifier: displaces every vertex vertically by the analytic swell height, and sets a
-/// coarse base normal from the same function's closed-form slope. This is deliberately just the
-/// big, slow undulation — fine ripple detail is layered on top in the surface shader from the real
-/// normal-map texture, not computed here.
 [[visible]]
 void waterGeometryModifier(realitykit::geometry_parameters params)
 {
-    auto geo = params.geometry();
-    float t = params.uniforms().time();
-
-    float3 modelPos = geo.model_position();
-    float2 slope;
-    float height = waterHeightField(modelPos.xz, t, slope);
-
-    geo.set_model_position_offset(float3(0.0, height, 0.0));
-
-    // Standard height-field normal: for y = h(x, z), N = normalize(-dh/dx, 1, -dh/dz).
-    float3 normal = normalize(float3(-slope.x, 1.0, -slope.y));
-    geo.set_normal(normal);
+    float3 position = params.geometry().world_position();
+    params.geometry().set_world_position_offset(float3(0.0, swell(position.xz, params.uniforms().time()), 0.0));
 }
 
-/// Surface shader: samples the real water-normal texture twice (independently scrolling/tiled) for
-/// fine ripple detail, blends a depth-based base color with a real sky reflection (sampled from the
-/// same equirect texture the sky dome displays, by the *actual* reflection vector) via a Fresnel
-/// term, and adds a small direct sparkle highlight.
 [[visible]]
 void waterSurfaceShader(realitykit::surface_parameters params)
 {
@@ -110,120 +90,76 @@ void waterSurfaceShader(realitykit::surface_parameters params)
     auto tex = params.textures();
     float t = params.uniforms().time();
 
-    float3 modelPos = geo.model_position();
+    float3 position = geo.world_position();
+    float4x4 worldToView = params.uniforms().world_to_view();
+    float3x3 rotation = float3x3(worldToView[0].xyz, worldToView[1].xyz, worldToView[2].xyz);
+    float3 eye = -(transpose(rotation) * worldToView[3].xyz);
+    float3 toEye = eye - position;
+    float range = length(toEye);
+    float3 view = toEye / range;
 
-    // --- Fine ripple normal detail from the real texture ---
-    // THREE samples now (was two), different tiling scale/direction/speed each (the classic
-    // technique — same one used in three.js's own reference water shader, the source of this
-    // texture), extended by one more independent layer. The user's complaint after the earlier
-    // "calm it down" pass was that the water *still* looks odd/unnatural — not that it needed more
-    // amplitude (that was already tried and reverted once this session), but that a two-tile
-    // pattern still shows a faint repeating rhythm once you watch it move. A third sample at a
-    // scale/direction/speed unrelated to the other two breaks that residual regularity without
-    // raising the overall bumpiness (see the reduced per-sample strength below). UV0 spans the
-    // full 80x60 m water sheet 0..1 (per the asset repo's own docs).
-    constexpr sampler waterSampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
-    float2 uv0 = geo.uv0();
-    // Tiling ~30 / ~21 (unchanged scale from before, slightly faster scroll for more visible life
-    // at a static glance) plus a new, much finer ~46 tile third layer moving in yet another
-    // direction — the fine layer is what actually reads as "detail" up close, while A/B carry the
-    // broader ripple shape.
-    float2 uvA = uv0 * 30.0 + float2(t * 0.024, t * 0.015);
-    float2 uvB = uv0 * 21.0 + float2(-t * 0.013, t * 0.021) + float2(0.37, 0.61);
-    float2 uvC = uv0 * 46.0 + float2(t * 0.031, -t * 0.019) + float2(0.81, 0.14);
-    half3 tsNormalA = realitykit::unpack_normal(tex.normal().sample(waterSampler, uvA).rgb);
-    half3 tsNormalB = realitykit::unpack_normal(tex.normal().sample(waterSampler, uvB).rgb);
-    half3 tsNormalC = realitykit::unpack_normal(tex.normal().sample(waterSampler, uvC).rgb);
-    // Per-sample strength reduced from the old two-sample 0.45 down to 0.34 each — adding a third
-    // layer at the *same* per-sample strength would net-increase total bumpiness right back toward
-    // the "busy/noisy" look an earlier pass deliberately calmed down; dropping each layer's
-    // contribution keeps the combined magnitude roughly where it was while trading "more amplitude"
-    // for "more varied pattern" (three independent frequencies/directions instead of two, so no
-    // single tile's repeat is as easy to spot). "Whiteout" blend (sum xy, multiply z) extended to
-    // three normals the same way it combined two.
-    half normalStrength = half(0.34);
-    half3 tsNormalASoft = normalize(half3(tsNormalA.xy * normalStrength, tsNormalA.z));
-    half3 tsNormalBSoft = normalize(half3(tsNormalB.xy * normalStrength, tsNormalB.z));
-    half3 tsNormalCSoft = normalize(half3(tsNormalC.xy * normalStrength, tsNormalC.z));
-    half3 tsNormal = normalize(half3(
-        tsNormalASoft.xy + tsNormalBSoft.xy + tsNormalCSoft.xy,
-        tsNormalASoft.z * tsNormalBSoft.z * tsNormalCSoft.z
-    ));
-    surf.set_normal(float3(tsNormal));
+    // Ripples: three scales drifting apart. They flatten with distance, where a pixel covers many
+    // of them and unfiltered detail would turn into the old blotchy pattern.
+    float2 p = position.xz;
+    float2 slope = ripple(tex.normal(), p * 0.090, float2(0.010, 0.014), t) * 0.55
+                 + ripple(tex.normal(), p.yx * 0.23, float2(-0.021, 0.012), t) * 0.50
+                 + ripple(tex.normal(), p * 0.61, float2(0.034, -0.027), t) * 0.35;
+    slope *= 0.30 / (1.0 + range * 0.045);
+    // Small chop, which gives the water near the player its texture.
+    slope += ripple(tex.normal(), p.yx * 1.45, float2(0.06, 0.045), t) * 0.16 / (1.0 + range * 0.16);
 
-    // Reconstruct the same perturbed normal in world space myself (not just handed to RealityKit's
-    // own lighting via surf.set_normal above) so the Fresnel/reflection/sparkle logic
-    // below responds to the *actual* rippled surface, not just the coarse geometry-modifier normal.
-    float3 T = normalize(geo.tangent());
-    float3 B = normalize(geo.bitangent());
-    float3 N = normalize(geo.normal());
-    float3 normal = normalize(T * float(tsNormal.x) + B * float(tsNormal.y) + N * float(tsNormal.z));
+    // Waves made by the hook and the fish.
+    float2 rippleUV = (p - rippleOrigin) / rippleSize;
+    float4 made = all(rippleUV > 0.0) && all(rippleUV < 1.0) ? float4(tex.emissive_color().sample(clamped, rippleUV)) : float4(0.0);
+    slope += clamp(-made.rg, -0.35, 0.35);
+    float3 normal = normalize(float3(slope.x, 1.0, slope.y));
 
-    // --- Depth-based base color (approximate depth fade, see file header) ---
-    // worldPos.z: verified convention (see WorldViewModel/EnvironmentSceneBuilder comments) —
-    // positive z is toward the dock/shore, negative z is out over the open basin. Shelf under
-    // the dock is ~0..10, open basin extends out past -20/-30. Murky olive-green "pond" palette,
-    // not clear blue lake water (user feedback: a pale blue-gray tone read as a pool, not a
-    // stocked pond with algae/sediment). Darkens over 25 m, not 40 — a pond doesn't stay
-    // "shallow-clear" that far out.
-    half3 shallowColor = half3(0.22, 0.34, 0.22);
-    half3 deepColor = half3(0.02, 0.06, 0.05);
-    float depthT = clamp((10.0 - modelPos.z) / 25.0, 0.0, 1.0);
-    half3 depthColor = mix(shallowColor, deepColor, half(depthT));
+    // Depth colour from the baked shoreline distance (metres).
+    half2 map = tex.custom().sample(clamped, float2((p.x + 50.0) / 100.0, (p.y + 44.0) / 64.0)).rg;
+    float shore = map.r < 0.98h ? float(map.r) * 8.0 : float(map.g) * 32.0;
+    half3 sandy = half3(0.27, 0.36, 0.24);
+    half3 teal = half3(0.019, 0.198, 0.223);
+    half3 deep = half3(0.0055, 0.084, 0.128);
+    half3 body = mix(sandy, teal, half(smoothstep(0.1, 2.6, shore)));
+    body = mix(body, deep, half(smoothstep(2.6, 13.0, shore)));
+    // Light scatters out of wave faces turned to the sun. Looking steeply down there is hardly any
+    // reflection, so this is what gives the water near the player its shape.
+    body *= half(clamp(1.0 + 3.2 * dot(slope, sunAcross), 0.62, 1.9));
 
-    // --- Fresnel (Schlick's approximation) ---
-    // Near-zero reflectance looking straight down, rising toward grazing angles. Capped well below
-    // 1.0 (0.55) — even a much higher cap left the water reading as mostly pale reflected-sky tone
-    // across this near-horizontal camera view over an 80 m lake; a pond's algae/sediment also
-    // genuinely scatters more and mirrors less than clear water, which a lower cap approximates.
-    float3 viewDir = normalize(geo.view_direction());
-    float nDotV = saturate(dot(normal, viewDir));
-    float fresnel = mix(0.03, 0.55, pow(1.0 - nDotV, 5.0));
+    // Reflection. A single mirrored ray per pixel lands on either a dark tree or the bright sky, and
+    // the ripples turned that into hard-edged blotches. Waves too small to see spread it along the
+    // line of sight, so average a few rays that tip towards and away from the viewer.
+    float2 away = -normalize(view.xz + float2(1e-5));
+    float spread = 0.042 * min(1.0, view.y * 3.0 + 0.25);
+    half3 reflection = half3(0.0h);
+    for (int i = 0; i < 4; i++) {
+        float offset = float(i) - 1.5;
+        float2 tipped = slope + away * offset * spread;
+        float3 mirrored = reflect(-view, normalize(float3(tipped.x, 1.0, tipped.y)));
+        mirrored.y = abs(mirrored.y) + 0.004;
+        reflection += reflectedBank(tex.base_color(), p, mirrored) * (abs(offset) < 1.0 ? 0.3125h : 0.1875h);
+    }
+    reflection = max(mix(half3(dot(reflection, half3(0.30h, 0.59h, 0.11h))), reflection, 1.25h), 0.0h);
 
-    // --- Real sky reflection ---
-    // Sampled from the actual equirectangular sky texture (bound into this material's otherwise-
-    // unused `baseColor` texture slot — see WaterMaterial.swift) by the *real* reflection vector's
-    // spherical angle, not a synthetic pattern. Converts world-space reflectDir (RealityKit Y-up)
-    // to the Blender Z-up space the sky texture/dome mesh were authored in, then to the same
-    // equirect UV formula the dome generator itself used (u = longitude/2π, v = 0.5 + latitude/π —
-    // see the asset repo's `gen_dome.py`). A small rotational offset against the literal visible
-    // dome is expected/acceptable; what matters is sampling real sky content by a real angle.
-    float3 reflectDir = reflect(-viewDir, normal);
-    float lonRad = atan2(-reflectDir.z, reflectDir.x);
-    float latRad = asin(clamp(reflectDir.y, -1.0, 1.0));
-    float2 skyUV = float2(lonRad / (2.0 * M_PI_F) + 0.5, 0.5 + latRad / M_PI_F);
-    constexpr sampler skySampler(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
-    half3 skyReflection = tex.base_color().sample(skySampler, skyUV).rgb;
+    float facing = saturate(dot(normalize(mix(normal, float3(0.0, 1.0, 0.0), 0.4)), view));
+    half fresnel = half(min(0.03 + 0.97 * pow(1.0 - facing, 4.0), 0.85));
 
-    // Small, subtle hint of the shoreline's own color just above the mirror-horizon (a real
-    // reflection would show the treeline there, not open sky) — half-strength so it reads as a
-    // soft tint at the horizon line, not an independently-noticeable pattern.
-    float terrainBand = saturate(smoothstep(-0.03, 0.03, reflectDir.y) * (1.0 - smoothstep(0.03, 0.12, reflectDir.y)));
-    half3 shoreColor = half3(0.20, 0.26, 0.15);
-    half3 reflectedColor = mix(skyReflection, shoreColor, half(terrainBand) * half(0.5));
+    // A thin, broken line of foam that laps at the waterline.
+    float lap = shore + 0.10 * sin(t * 0.9 + p.x * 1.3) + 0.35 * (slope.x + slope.y);
+    half foam = half(smoothstep(0.42, 0.06, lap) * 0.32);
 
-    half3 color = mix(depthColor, reflectedColor, half(fresnel));
+    // Churned water: broken up by the ripple map so it doesn't read as a white disc.
+    float froth = ripple(tex.normal(), p * 1.9, float2(0.05, 0.03), t).x + ripple(tex.normal(), p.yx * 3.1, float2(-0.04, 0.06), t).y;
+    foam = max(foam, half(smoothstep(0.25, 0.95, made.b + froth * 0.55) * saturate(made.b * 2.0) * 0.85));
 
-    surf.set_base_color(color);
-    // Softened from the previous pass (0.14 -> 0.10 roughness) now that the normal-map strength
-    // itself is toned down — a calmer surface reads best with a smoother, slightly more mirror-like
-    // response, closer to the soft even sheen in the Blender reference render, rather than the
-    // rougher/busier look that combination produced before.
-    surf.set_roughness(half(0.10));
-    surf.set_specular(half(0.7));
-    surf.set_metallic(half(0.0));
+    half4 below = belowSurface(tex.specular(), worldToView, position, view, slope, params.uniforms().custom_parameter());
 
-    // --- Direct sparkle/glint ---
-    // Added via emissive rather than relying on RealityKit's automatic lit-material specular
-    // response (tested earlier in this shader's history with the old analytic normal — produced
-    // zero visible sparkle). Uses a fixed, mostly-overhead virtual light (biased toward the viewer)
-    // rather than the true sun — the sun sits deliberately behind-left of the player (AGENTS §4.6),
-    // so its true specular reflection off water lands behind the camera, never in the forward view
-    // actually being rendered. Toned down from the first pass (2.5 -> 1.1 intensity) — combined with
-    // the busier normal map it read as blotchy/unnatural rather than a subtle shimmer.
-    float3 glintDir = normalize(float3(0.0, 1.0, 0.0) + viewDir * 0.5);
-    float specAngle = saturate(dot(normal, glintDir));
-    float glint = pow(specAngle, 14.0) * 1.1;
-    half3 sunGlintColor = half3(1.0, 0.95, 0.82);
-    surf.set_emissive_color(half3(glint) * sunGlintColor);
+    // The ripples only bend the reflection above. Handing them to RealityKit's own lighting as well
+    // makes the sun switch on and off per ripple, which shows up as hard-edged blotches.
+    surf.set_normal(float3(0.0, 0.0, 1.0));
+    surf.set_base_color(mix(body * (1.0h - fresnel) * (1.0h - below.a), half3(0.75, 0.80, 0.78), foam));
+    surf.set_emissive_color((reflection * fresnel + below.rgb * (1.0h - fresnel)) * (1.0h - foam));
+    surf.set_roughness(1.0h);
+    surf.set_specular(0.0h);
+    surf.set_metallic(0.0h);
 }

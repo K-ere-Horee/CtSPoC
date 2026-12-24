@@ -46,11 +46,11 @@ struct MainMenuView: View {
     @State private var isShowingCredits = false
     @State private var isConfirmingReset = false
 
-    fileprivate static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
-    fileprivate static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
+    static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
+    static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
     /// A deeper shade of the illustration's own teal, so the legibility gradient reads as deeper
     /// water rather than a black box laid over it.
-    private static let deepWater = Color(red: 0.05, green: 0.23, blue: 0.27)
+    static let deepWater = Color(red: 0.05, green: 0.23, blue: 0.27)
 
     private var isRodReady: Bool {
         connectionState == .ready || connectionState == .streaming
