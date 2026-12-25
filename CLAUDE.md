@@ -102,6 +102,8 @@ app-side bug.
   protocols suffixed `Protocol` (e.g. `TransportProtocol`).
 - Threading: UI and view models are `@MainActor`; managers use actor isolation
   only where necessary. Never block the main thread.
+- Comments: almost none. One short line, only for what the code can't say (a unit, a "must match X", a
+  platform quirk). No history, ADR numbers, quotes, or restating the code.
 - Coding style: prefer `guard`/early return, small functions, immutable
   structs. Avoid deep nesting, force unwraps, large view models, and massive
   classes. Recommended size limits: ViewModel < 300 lines, Manager < 400
@@ -213,6 +215,16 @@ Flying -> Splash -> Searching -> Interested -> Bite -> Fight -> Catch/Escape
   causes escape and may snap the line. Rod haptics communicate resistance
   through rhythm and intensity; World decides the gameplay event and Rod only
   renders the typed feedback.
+- Every species in `FishCatalog` has its own `FishFightPattern` and fights in
+  reel moments (15-30 s at most) and buffers (5-10 s, the line can't snap). `FishFightRhythm` in Shared
+  owns the phases, tension, and sideways speed; World shows a reel moment without words, by shaking the
+  camera, `ReelMomentView`'s speed lines, and the tension bar, which is hidden during a buffer; `FishLane` in World moves the hook along an arc around the rod. Only
+  `MachineCatch` has none and keeps the plain tug-of-war. In Debug builds, typing a digit on the Mac puts
+  a species on the next bite (`speciesKeys` in `WorldViewModel`).
+- Reeling practice (`ReelPractice`, `HookPhase.practice`) comes before the tutorial, once until progress is
+  reset, or again with "Practice Reeling" on Rod. It is a real fight through `FishFightController` that
+  counts towards nothing and repeats until the player presses "I'm Ready" on Rod. World shows everything;
+  Rod only has the buttons, which it sends as `FishingEvent`s because `RodState` may be dropped.
 - The catch cutscene (ADR-045–ADR-077 era) is a fixed ~5-second, non-skippable
   World presentation state: camera cuts in, the line lifts the fish out of the
   water by its mouth, it hangs there with a slow-motion dip, then settles, with
@@ -240,6 +252,8 @@ Flying -> Splash -> Searching -> Interested -> Bite -> Fight -> Catch/Escape
 - Everything that touches the lake goes through `WaterEffects` (droplets, drips,
   rings). The area covered by `WaterRipples` (`origin`, `size`) is repeated in
   `WaterShader.metal`; change both together.
+- The fish log (`FishLogView`: totals, best weights, catches per species) isn't on the HUD. Rod's "Fish Log"
+  button opens and closes it on World, between casts or on the main menu.
 - The animals (`Wildlife`) and their calls are scenery and never affect the fishing. Calls go through
   `FishingSounds.wildlifeCalled`, so they fall silent with the ambience: in the menu and during the
   catch cutscene. Ambience stays ambience: no melody in it.
@@ -302,7 +316,7 @@ graphify cluster-only . --backend claude-cli          # regenerate GRAPH_REPORT.
 current commit. There is no more `CHECKPOINT.md` to hand-append — record
 significant decisions by re-running `graphify extract` so they become graph
 nodes, and note anything not obviously captured (a rationale, a rejected
-alternative) directly in code comments or PR descriptions instead.
+alternative) in PR descriptions instead, not in code comments.
 
 ## Working Rules
 

@@ -1,7 +1,6 @@
 //
 //  ContentView.swift
 //  Rod
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
@@ -9,10 +8,6 @@ import Foundation
 import Shared
 import SwiftUI
 
-/// The V1 controller surface per `GAMEPLAY_ARCHITECTURE_V1.md`: title,
-/// connection status, and exactly three actions. Raw sensor/debug values
-/// are development-only and live behind "Developer Details", collapsed by
-/// default, rather than in the primary experience.
 struct ContentView: View {
     @ObservedObject
     var viewModel: RodViewModel
@@ -20,20 +15,10 @@ struct ContentView: View {
     @State private var showDeveloperDetails = false
     @State private var showFishPreview = false
 
-    /// ADR-132: same dark-card color World's HUD uses throughout (`ContentView.panelColor` /
-    /// `CatchCutsceneView.panelColor` on the World side) — Rod had never needed this token before
-    /// its connection-status badge below.
     private static let panelColor = Color(red: 0.16, green: 0.12, blue: 0.09)
 
-    /// ADR-121: "layar disable touch ketika lagi reel fight" — during an active fight the player
-    /// is physically waving/reeling the phone, and the only *unconditionally* tappable control on
-    /// screen is "End Fishing" (`fishingButton`) — "Start Casting"/"Calibrate" are already gated to
-    /// `hookPhase == .idle`/`.result` on their own, so they're not the actual risk. A stray touch
-    /// mid-fight (e.g. the phone brushing a hand) ending the whole session is the failure this
-    /// guards against; motion-based gameplay (reeling, flicking) is untouched since it's sensor-
-    /// driven, not touch-driven.
     private var isReelFightActive: Bool {
-        viewModel.hookPhase == .fishOnHook || viewModel.hookPhase == .reeling
+        viewModel.hookPhase == .practice ? viewModel.action == .reeling : viewModel.hookPhase.isFight
     }
 
     var body: some View {
@@ -44,11 +29,6 @@ struct ContentView: View {
                 VStack(spacing: 8) {
                     Text("Catch the Scott")
                         .font(.largeTitle.bold())
-                    // ADR-132: was bare text colored green only while streaming — didn't match
-                    // World's dark-card + white-border design language used everywhere else in the
-                    // game, and relying on color alone as the only "connected" signal read as
-                    // undesigned. Same status text at every connection state now, just tagged with
-                    // that shared card language instead of hue-shifting.
                     Text("\(viewModel.rodName) \u{00B7} \(connectionLabel)")
                         .font(.subheadline.bold())
                         .foregroundStyle(.white.opacity(0.9))
@@ -66,10 +46,6 @@ struct ContentView: View {
                     }
                 }
 
-                // ADR-133: "Next"/"Skip Intro" only apply to the tutorial's first step now — every
-                // later step advances on its own from a real gameplay event (start casting, a
-                // valid cast, a fish bite, a valid reel motion), so these buttons would just be
-                // dead weight past `.intro` (index 0).
                 if viewModel.isTutorialActive, viewModel.tutorialStepIndex == 0 {
                     tutorialControls
                         .padding(.horizontal, 32)
@@ -79,9 +55,23 @@ struct ContentView: View {
                     fishingButton
                         .padding(.horizontal, 32)
 
-                    if viewModel.isFishing {
+                    if viewModel.hookPhase == .practice {
+                        readyButton
+                            .padding(.horizontal, 32)
+                    } else if viewModel.isFishing {
                         startCastingButton
                             .padding(.horizontal, 32)
+                        if viewModel.hookPhase == .idle, !viewModel.isTutorialActive {
+                            Button("Practice Reeling", action: viewModel.practiceReeling)
+                        }
+                    }
+
+                    if isConnected, !viewModel.isTutorialActive, !viewModel.isCastingArmed,
+                        viewModel.hookPhase == .idle || viewModel.hookPhase == .result {
+                        Button(
+                            viewModel.isFishLogOpen ? "Close Fish Log" : "Fish Log", systemImage: "list.bullet",
+                            action: viewModel.toggleFishLog
+                        )
                     }
                 } else {
                     CalibrationControls(
@@ -124,9 +114,6 @@ struct ContentView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Recalibrate", systemImage: "scope", action: viewModel.startCalibration)
-                    // ADR-064: recalibration is now available any time the hook itself isn't
-                    // mid-cast/fight (hookPhase == .idle), not just before ever pressing "Start
-                    // Fishing" — matches `RodViewModel.startCalibration()`'s own relaxed guard.
                     .disabled(!viewModel.hasMotionSample || viewModel.hookPhase != .idle || viewModel.calibrationStep != .complete)
                 }
             }
@@ -135,8 +122,7 @@ struct ContentView: View {
             FishPreviewView()
         }
         .onAppear {
-            // Playing is motion, not touch, so iOS would otherwise lock the phone mid-game and drop
-            // the connection.
+            // Or iOS locks the phone mid-game and drops the connection.
             UIApplication.shared.isIdleTimerDisabled = true
             viewModel.start()
         }
@@ -164,11 +150,6 @@ struct ContentView: View {
             : "Open Catch the Scott on your Mac. It connects by itself; if it asks, pick \(viewModel.rodName)."
     }
 
-    /// Single button whose label/action swaps with `isFishing`, rather than two always-present
-    /// Start/End buttons — matches the player's own framing: "bukan start fishing atau end
-    /// fishing [sekaligus], tapi start fishing, terus ketika mancing ada button end fishing" (not
-    /// both Start and End Fishing at once, just Start Fishing, then an End Fishing button once
-    /// actually fishing).
     @ViewBuilder
     private var fishingButton: some View {
         if viewModel.isFishing {
@@ -192,17 +173,6 @@ struct ContentView: View {
         }
     }
 
-    /// ADR-117/134: dedicated tutorial controls, shown only for the tutorial's first step
-    /// (`.intro` — see `ContentView.body`'s `viewModel.tutorialStepIndex == 0` guard). Every later
-    /// step advances on its own from a real gameplay event instead, so there's nothing left for
-    /// these buttons to drive past the intro text. "Skip Intro" and "Next" now do the same thing —
-    /// both just move past the intro text, since there's nothing within it to skip separately.
-    ///
-    /// ADR-134: both buttons now match the same `.bordered`/`.borderedProminent` +
-    /// `.controlSize(.large)` + full-width-`Label` language `fishingButton`/`startCastingButton`
-    /// already use elsewhere on this screen, instead of a bespoke `.thinMaterial` card with one
-    /// compact button and one stretched one — "sesuaiin dengan bahasa design yang lain (dua button
-    /// itu juga ga centre)."
     private var tutorialControls: some View {
         VStack(spacing: 10) {
             Text("Tutorial \u{2022} Step \(viewModel.tutorialStepIndex + 1) of \(viewModel.tutorialStepCount)")
@@ -231,14 +201,17 @@ struct ContentView: View {
         }
     }
 
-    /// Arms one cast attempt (see `RodViewModel.startCasting()`/`RodMotionInterpreter`'s own doc
-    /// comment) rather than casting always being live off ordinary phone motion. Disabled once
-    /// `hookPhase` is neither `.idle` nor `.result` (per `HookPhase.allowsCasting` plus the
-    /// ADR-061 exception that also allows arming from `.result`, doubling as World's old
-    /// "Continue Fishing" tap), once already armed, or while mid-recalibration (ADR-064 —
-    /// recalibrating resets `profile.isComplete` to `false`, which already makes a cast attempt a
-    /// silent no-op at the interpreter level; disabling here just keeps the button's own state
-    /// honest instead of reading "Start Casting" for an attempt that can't do anything yet).
+    private var readyButton: some View {
+        Button {
+            viewModel.finishPractice()
+        } label: {
+            Label("I\u{2019}m Ready", systemImage: "checkmark")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+    }
+
     private var startCastingButton: some View {
         Button {
             viewModel.startCasting()

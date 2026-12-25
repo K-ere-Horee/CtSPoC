@@ -1,35 +1,7 @@
 //
 //  FishCatalog.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 18/07/26.
-//
-//  Promoted from World/World/Gameplay/FishCatalog.swift (ADR-127) so World's catch simulation and
-//  Rod's standalone AR fish preview screen share one source of truth.
-//
-//  ADR-118: replaced the four `fish_a`/`fish_b`/`fish_c`/`scott` placeholders with 8 real species
-//  backed by real `.usdz` assets — every species in `K-ere-Horee/blender-assets`'s `FishAssets/`
-//  that has a `Caught/*.usdz` export (Clownfish/Blue Tang are excluded: `.glb` only, no `.usdz`,
-//  per that repo's own `APP_TEAM_HANDOFF.md`). `weightRange`/`lengthRange` are built from each
-//  species' own `Documentation/Scientific_Validation.md` (real-world max/common length, where
-//  weight data existed) scaled down to a plausible catchable range — "rough scale-up, not tuned"
-//  placeholder status; the one firm rule carried forward is higher tier = harder on weight,
-//  length, and resistance. `authoredLength` comes from each species' `Documentation/Source_Log.md`
-//  (the actual meters its mesh was scaled to at export), not the `Scientific_Validation.md` "Model
-//  Length" field, which documents an earlier design target that isn't always what shipped. Sailfish
-//  is the game's namesake `.boss` encounter directly — "jadiin Sailfish as Scott the ultimate
-//  boss" — not a separate placeholder alongside it.
-//
-//  ADR-119: `catchTarget` (how many of this species the species-progress HUD counts toward) is
-//  flat per tier — small 5, medium 4, big 3, boss 1 — matching the "rarer tier = fewer needed"
-//  shape `ProgressionStore`'s own tier thresholds already use, not independently tuned per species.
-//
-//  ADR-130: merged in Rod's AR fish preview presentation metadata (`scientificName`/`rarity`/
-//  `description`/`previewAssetName`/`attribution`), matched onto this roster by species `id`.
-//  `previewAssetName` points at `Rod/Rod/Assets/FishPreview/*.usdz`, which is exported/named
-//  independently of `assetName`'s `Caught`-state asset (e.g. "marlin"'s preview file is
-//  `blue_marlin.usdz`, not `marlin.usdz`) — the two filenames are allowed to disagree with each
-//  other and with `id`.
 //
 public enum FishCatalog {
     public static let all: [FishSpecies] = [
@@ -39,6 +11,7 @@ public enum FishCatalog {
             weightRange: FishSpeciesRange(min: 0.5, max: 2.5),
             lengthRange: FishSpeciesRange(min: 25, max: 50),
             resistance: 0.25,
+            fightPattern: .stubborn,
             value: 8,
             tier: .small,
             assetName: "grouper_caught",
@@ -56,6 +29,7 @@ public enum FishCatalog {
             weightRange: FishSpeciesRange(min: 2.0, max: 8.0),
             lengthRange: FishSpeciesRange(min: 40, max: 80),
             resistance: 0.40,
+            fightPattern: .darting,
             value: 15,
             tier: .small,
             assetName: "skipjack_tuna_caught",
@@ -73,6 +47,7 @@ public enum FishCatalog {
             weightRange: FishSpeciesRange(min: 5.0, max: 18.0),
             lengthRange: FishSpeciesRange(min: 70, max: 130),
             resistance: 0.55,
+            fightPattern: .charging,
             value: 35,
             tier: .medium,
             assetName: "giant_trevally_caught",
@@ -90,6 +65,7 @@ public enum FishCatalog {
             weightRange: FishSpeciesRange(min: 10.0, max: 30.0),
             lengthRange: FishSpeciesRange(min: 100, max: 180),
             resistance: 0.60,
+            fightPattern: .circling,
             value: 50,
             tier: .medium,
             assetName: "yellowfin_tuna_caught",
@@ -107,6 +83,7 @@ public enum FishCatalog {
             weightRange: FishSpeciesRange(min: 20.0, max: 45.0),
             lengthRange: FishSpeciesRange(min: 140, max: 220),
             resistance: 0.65,
+            fightPattern: .heavy,
             value: 80,
             tier: .big,
             assetName: "mekong_catfish_caught",
@@ -118,15 +95,14 @@ public enum FishCatalog {
             previewAssetName: "mekong_giant_catfish",
             attribution: "\"Ikan Patin\" (Sketchfab, UID d9e7f483…), licensed under CC-BY 4.0."
         ),
-        // ADR-120: "bluefin tuna kebalik orientasinya waktu fish catch" — renders head-down under
-        // the shared cutscene orientation everyone else uses correctly; see
-        // `catchOrientationFlipped`'s own doc comment.
+        // Asset is exported head-down, hence `catchOrientationFlipped`.
         FishSpecies(
             id: "bluefin_tuna",
             name: "Bluefin Tuna",
             weightRange: FishSpeciesRange(min: 30.0, max: 70.0),
             lengthRange: FishSpeciesRange(min: 180, max: 280),
             resistance: 0.75,
+            fightPattern: .powering,
             value: 120,
             tier: .big,
             assetName: "bluefin_tuna_caught",
@@ -145,6 +121,7 @@ public enum FishCatalog {
             weightRange: FishSpeciesRange(min: 40.0, max: 90.0),
             lengthRange: FishSpeciesRange(min: 200, max: 320),
             resistance: 0.80,
+            fightPattern: .thrashing,
             value: 150,
             tier: .big,
             assetName: "marlin_caught",
@@ -156,18 +133,13 @@ public enum FishCatalog {
             previewAssetName: "blue_marlin",
             attribution: "\"Blue Marlin\" by Gotta_go_evil_Fast, licensed under CC-BY 4.0, via Sketchfab."
         ),
-        // ADR-118: the boss encounter — requested directly, "jadiin Sailfish as Scott the
-        // ultimate boss." Keeps the established `name: "Scott"` (the game's own singular boss
-        // character, per the title screen/tutorial/mascot art referencing "Scott" throughout),
-        // now backed by the Sailfish species' real weight/length data and 3D asset instead of a
-        // nameless placeholder. Still biologically a sailfish, so the preview card's scientific
-        // name/description/attribution below are Sailfish's real ones.
         FishSpecies(
             id: "sailfish",
             name: "Scott",
             weightRange: FishSpeciesRange(min: 50.0, max: 100.0),
             lengthRange: FishSpeciesRange(min: 250, max: 350),
             resistance: 0.85,
+            fightPattern: .erratic,
             value: 500,
             tier: .boss,
             assetName: "sailfish_caught",
@@ -181,9 +153,6 @@ public enum FishCatalog {
         )
     ]
 
-    /// Picks a random species from only the tiers `unlockedTiers` allows — `ProgressionStore`
-    /// decides which tiers those are. Falls back to `all[0]` (`grouper`, always unlocked) if the
-    /// filtered pool is somehow empty, so a bite never fails to resolve.
     public static func randomSpecies(unlockedTiers: Set<FishTier>) -> FishSpecies {
         let pool = all.filter { unlockedTiers.contains($0.tier) }
         return pool.randomElement() ?? all[0]

@@ -1,7 +1,6 @@
 //
 //  RodViewModel.swift
 //  Rod
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
@@ -26,33 +25,16 @@ final class RodViewModel: ObservableObject {
     @Published private(set) var motionRotationRate: Double = 0
     @Published private(set) var lastError: String?
     @Published private(set) var calibrationStep: CalibrationStep = .notStarted
-    /// Gates cast/reel gesture reporting. The player must explicitly
-    /// "Start Fishing" (after calibrating) before physical motion is
-    /// interpreted as gameplay intent; "End Fishing" clears it again.
     @Published private(set) var isFishing = false
-    /// Gates whether `RodMotionInterpreter` treats a cast-classified pose as a real cast attempt.
-    /// Set by the "Start Casting" button, not automatic — otherwise ordinary phone movement that
-    /// happens to read closest to the calibrated `castPose` would silently start charging. Cleared
-    /// automatically once a cast actually fires (`updateAction()`), whenever `hookPhase` leaves
-    /// `.idle`/`.result` (ADR-061 — arming is also allowed from `.result`, see `startCasting()`),
-    /// or on `endFishing()` — a stale arm can never survive past one cast attempt.
     @Published private(set) var isCastingArmed = false
-    /// ADR-117: whether World is currently showing the tutorial overlay, and which step —
-    /// mirrored from World's own `NetworkMessage.tutorialState` so Rod knows when to surface its
-    /// "Next"/"Skip Tutorial" buttons instead of guessing from unrelated state.
+    @Published private(set) var isFishLogOpen = false
     @Published private(set) var isTutorialActive = false
     @Published private(set) var tutorialStepIndex = 0
     @Published private(set) var tutorialStepCount = 0
-    /// Momentary, mirrors `isCastingArmed`'s own shape but simpler: set true, published once via
-    /// `publishState()`, then cleared immediately — there's no server round-trip to wait for like
-    /// `isCastingArmed` has, since World just needs to see the single edge.
+    /// True for one published state only.
     @Published private(set) var tutorialAdvanceRequested = false
     @Published private(set) var tutorialSkipRequested = false
 
-    /// Debug-only: the calibrated `reelSpeed` ramp's min/max rotation rate (`MotionCalibrator`'s
-    /// `.reel` step), surfaced so a narrow calibrated range — the leading suspect for the
-    /// "reel speed feels constant" report, see `CHECKPOINT.md`'s ADR-042 follow-up TODO — can be
-    /// confirmed or ruled out from a live device during the next playtest instead of guessed at.
     var reelCalibrationRange: (min: Double, max: Double) {
         (motionInterpreter.profile.reelRotationRate, motionInterpreter.profile.reelFullRotationRate)
     }
@@ -77,32 +59,17 @@ final class RodViewModel: ObservableObject {
     private var orientation = RodOrientation.identity
     private var spatial = SpatialState()
     private var hasStarted = false
-    /// Edge-detection state for `detectFlickGesture()` (ADR-078/088) — `true` while the last-seen
-    /// sample was past the forward-flick threshold, so a sustained flick reports once, not every
-    /// frame.
     private var wasFlicking = false
-    /// When the last flick event was sent (ADR-091) — a single physical flick's follow-through
-    /// (the hand/rod decelerating and settling afterward) can dip below the threshold and cross
-    /// back above it again, reading as a *second*, distinct flick to the edge-detector above even
-    /// though it's really the same motion. `detectFlickGesture()` enforces `flickCooldown` after
-    /// any sent flick so a hook-set's own follow-through can't immediately also register as a
-    /// fight-flick (reported directly as line tension dipping right at the start of a fight).
     private var lastFlickSentAt = Date.distantPast
     private var calibrator = MotionCalibrator()
     private var profileBeforeCalibration: MotionProfile?
-    /// Whether the profile's headings are from an earlier session (`RodMotionInterpreter.recenterYaw`).
+    /// CoreMotion's yaw zero changes every session.
     private var isYawStale = true
-    /// Guards against unbounded concurrent sends: `publishState()` fires on every motion sample
-    /// (up to the CoreMotion update rate), and each one used to spawn its own unstructured `Task`
-    /// with no backpressure — if a send was momentarily slow, tasks piled up and could finish out
-    /// of step with real time, reading as input lag. Since only the newest state ever matters,
-    /// drop a publish rather than queue it while a send is already in flight.
+    /// Drops states while one is still sending.
     private var isSendingState = false
 
     private static let motionProfileKey = "rod.motionProfile"
-    /// Minimum seconds between two sent flick events (ADR-091) — long enough to cover one flick's
-    /// own physical follow-through (the hand/rod decelerating and settling), short enough that a
-    /// second, genuinely deliberate flick right after still gets through.
+    /// Keeps one flick's follow-through from counting twice.
     private static let flickCooldown: TimeInterval = 0.4
 
     let debugRecorder = MotionDebugRecorder()
@@ -155,6 +122,7 @@ final class RodViewModel: ObservableObject {
         transport.onStateChange = { [weak self] state in
             Task { @MainActor in
                 self?.connectionState = state
+                if state != .ready, state != .streaming { self?.isFishLogOpen = false }
                 if state == .ready {
                     self?.lastError = nil
                     self?.startSpatialSession()
@@ -191,7 +159,6 @@ final class RodViewModel: ObservableObject {
         hasStarted = false
     }
 
-    /// What World calls this phone ("Rod 427"), so the player can match the two screens.
     var rodName: String { transport.rodName }
 
     func startFishing() {
@@ -200,31 +167,47 @@ final class RodViewModel: ObservableObject {
             motionInterpreter.recenterYaw(on: motion.yaw)
             isYawStale = false
         }
+        closeFishLog()
         isFishing = true
     }
 
     func endFishing() {
+        closeFishLog()
         isFishing = false
         isCastingArmed = false
     }
 
-    /// Arms one cast attempt: until this is pressed, `RodMotionInterpreter` ignores a
-    /// cast-classified pose entirely (see its own doc comment), so idly holding or moving the
-    /// phone can never accidentally start charging a cast. Requires an actual fishing session and
-    /// either an idle hook or a still-showing result screen (ADR-061) — the latter lets "Start
-    /// Casting" double as World's old "Continue Fishing" tap, since `WorldViewModel.handle(_:)`
-    /// dismisses `.result` back to `.idle` the instant it sees `RodState.isCastingArmed` true.
-    /// `HookPhase.allowsCasting` itself is untouched (still only `.idle`), so a physical flick
-    /// still can't actually fire a cast until World's dismissal round-trip completes — this only
-    /// relaxes when the button may be *armed*, not when a cast may complete.
     func startCasting() {
         guard isFishing, hookPhase == .idle || hookPhase == .result, !isCastingArmed else { return }
+        closeFishLog()
         isCastingArmed = true
     }
 
-    /// ADR-117: Rod's "Next" tutorial button — a momentary edge World reacts to, not a held state.
-    /// Guarded by `isTutorialActive` so a stray press after the tutorial has already dismissed
-    /// (e.g. a queued tap landing just after World's own dismissal) is a no-op.
+    func practiceReeling() {
+        guard isFishing, hookPhase == .idle else { return }
+        closeFishLog()
+        isCastingArmed = false
+        Task { await send(.fishingEvent(.practiceRequested)) }
+    }
+
+    func finishPractice() {
+        guard hookPhase == .practice else { return }
+        Task { await send(.fishingEvent(.practiceFinished)) }
+    }
+
+    func toggleFishLog() {
+        guard !isFishLogOpen else { return closeFishLog() }
+        guard hookPhase == .idle || hookPhase == .result, !isCastingArmed else { return }
+        isFishLogOpen = true
+        Task { await send(.fishingEvent(.fishLogOpened)) }
+    }
+
+    private func closeFishLog() {
+        guard isFishLogOpen else { return }
+        isFishLogOpen = false
+        Task { await send(.fishingEvent(.fishLogClosed)) }
+    }
+
     func advanceTutorial() {
         guard isTutorialActive else { return }
         tutorialAdvanceRequested = true
@@ -232,7 +215,6 @@ final class RodViewModel: ObservableObject {
         tutorialAdvanceRequested = false
     }
 
-    /// ADR-117: Rod's "Skip Tutorial" button — same momentary-edge shape as `advanceTutorial()`.
     func skipTutorial() {
         guard isTutorialActive else { return }
         tutorialSkipRequested = true
@@ -240,20 +222,16 @@ final class RodViewModel: ObservableObject {
         tutorialSkipRequested = false
     }
 
-    /// Requires `hookPhase == .idle` (ADR-064) rather than the old `!isFishing`-only gate — a
-    /// player can recalibrate at any point the hook itself isn't mid-cast/fight, including
-    /// mid-session. Motion during calibration can't be misread as a real cast/reel gesture:
-    /// `profile.isComplete = false` makes `RodMotionInterpreter` report `.invalid` until it ends.
     func startCalibration() {
         guard hasMotionSample, hookPhase == .idle, !calibrationStep.isInProgress else { return }
         profileBeforeCalibration = motionInterpreter.profile.isComplete ? motionInterpreter.profile : nil
         motionInterpreter.profile.isComplete = false
+        closeFishLog()
         isCastingArmed = false
         calibrator.start()
         calibrationStep = calibrator.step
     }
 
-    /// Goes back to the previous calibration, if there was one.
     func cancelCalibration() {
         guard calibrationStep.isInProgress else { return }
         motionInterpreter.updateProfile(profileBeforeCalibration ?? MotionProfile())
@@ -289,10 +267,7 @@ final class RodViewModel: ObservableObject {
             tutorialStepCount = stepCount
         case let .hookPhase(phase):
             hookPhase = phase
-            // `.result` is deliberately excluded here (ADR-061): World auto-dismisses `.result`
-            // back to `.idle` the instant it sees an armed cast, so a stale arm surviving the
-            // brief `.result` window is exactly the point, not a bug — clearing it here would
-            // race the very message that's supposed to carry it through.
+            // `.result` may keep an armed cast: World dismisses it on seeing one.
             if phase != .idle, phase != .result {
                 isCastingArmed = false
             }
@@ -300,7 +275,7 @@ final class RodViewModel: ObservableObject {
                 fishingHaptics.stopInterest()
                 fishingHaptics.stopBiteAlert()
             }
-            if phase != .fishOnHook, phase != .reeling {
+            if !phase.isFight {
                 fishingHaptics.stopFight()
             }
             if phase == .idle {
@@ -377,7 +352,6 @@ final class RodViewModel: ObservableObject {
         if let snapshot = interpretation.castSnapshot {
             let resolved = castResolver.resolve(snapshot)
             resolvedCastSolution = resolved.with(distance: castMeterConfig.distance(for: resolved.power))
-            // A real cast just fired — one "Start Casting" press only ever arms a single attempt.
             isCastingArmed = false
         } else {
             resolvedCastSolution = rodState.castSolution
@@ -424,29 +398,6 @@ final class RodViewModel: ObservableObject {
         detectFlickGesture()
     }
 
-    /// Reports a forward flick to World for an active bite window (ADR-088's "flick to set the
-    /// hook") — reuses the exact same calibrated threshold as a cast release
-    /// (`profile.castAcceleration`/`profile.castAccelerationSign`), per the request that every
-    /// flick gesture be "flick device aja ke depan (atau sesuai arah cast)," not a new gesture to
-    /// learn each time. Independent of `RodMotionInterpreter`/`isCastingArmed` entirely — casting
-    /// can never be armed during `.hookInWater` anyway (`HookPhase.allowsCasting` is only `.idle`),
-    /// so the two detectors can't double-fire for the same physical flick.
-    ///
-    /// **Disabled entirely during a fight (ADR-094), not just `.reeling` (ADR-090).** ADR-089's
-    /// "flick to ease tension while `.fishOnHook`" mechanic kept misfiring even after two rounds of
-    /// fixes (ADR-091's flick cooldown, ADR-093's post-hook grace window) — reported directly as
-    /// still registering when it shouldn't ("flick movement ketika reel (hook: fish in hook) masih
-    /// ke register, harusnya disable aja"). Rather than attempt a fourth patch, `.fishOnHook` is
-    /// dropped from the guard entirely: no flick is ever detected/sent while a fish is hooked, only
-    /// during the pre-hook bite window. `FishFightController.handleFightFlick()` is left in place,
-    /// unreachable from Rod now rather than deleted, so re-enabling this is a one-line change if a
-    /// more reliable trigger condition is found later — matching this project's own precedent for
-    /// disabling a not-yet-working mechanic without discarding it (the QTE prompt system, ADR-078,
-    /// was disabled the same way before being replaced outright in ADR-089).
-    ///
-    /// Edge-detected (`wasFlicking`) so a single flick reports once, not once per frame the
-    /// acceleration stays past threshold — `flickCooldown` (ADR-091) still applies for whatever
-    /// residual double-fire risk exists within the bite window itself.
     private func detectFlickGesture() {
         guard hookPhase == .hookInWater else {
             wasFlicking = false

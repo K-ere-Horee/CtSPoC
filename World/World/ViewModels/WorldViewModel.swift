@@ -1,7 +1,6 @@
 //
 //  WorldViewModel.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 15/07/26.
 //
 
@@ -15,21 +14,6 @@ import simd
 @MainActor
 final class WorldViewModel: ObservableObject {
 
-    /// Per `GAMEPLAY_ARCHITECTURE_V1.md`: World owns the Main Menu, and "Return to Menu" is one
-    /// of the two choices offered from the result screen. `ContentView` keeps the RealityKit
-    /// scene (`content`) mounted for the whole app session regardless of `screen` — only an
-    /// overlay is shown/hidden — so returning to the menu and starting again doesn't reload the
-    /// environment/rod rig from disk a second time.
-    ///
-    /// `.onboarding` (ADR-064) closes the "World Tutorial" gap flagged open since ADR-029/038
-    /// (`GAMEPLAY_ARCHITECTURE_V1.md`: "World owns... Tutorial, Calibration Instructions"). Shown
-    /// automatically before `.mainMenu` on a fresh install (see `hasSeenOnboarding`/`init`), and
-    /// on demand afterward via Main Menu's "How to Play" (`showOnboarding()`).
-    ///
-    /// `.loading` (ADR-082) is the very first screen, covering the one-time async asset load in
-    /// `makeSceneEntity()` (environment, rod rig, fish) so the player never sees an empty/
-    /// half-built scene before `.onboarding`/`.mainMenu` appears. `sceneDidFinishLoading()`,
-    /// called once from `ContentView`'s `RealityView` `make` closure, is the only way out of it.
     enum Screen {
         case loading
         case onboarding
@@ -40,65 +24,33 @@ final class WorldViewModel: ObservableObject {
     @Published private(set) var screen: Screen = .loading
     @Published private(set) var rodState = RodState()
     @Published private(set) var connectionState: ConnectionState = .idle
-    /// Rods the player has to choose between on the Main Menu; empty when World picks by itself.
     @Published private(set) var rodChoices: [NearbyRod] = []
     @Published private(set) var hookPhase: HookPhase = .idle
-    /// True through the rise/freeze/settle cutscene phases (see `HookedFishScene`)
-    /// right after a catch resolves, before `ResultView` appears (ADR-045/047). `hookPhase` is
-    /// already `.result` for the whole cutscene — casting/reeling stay locked exactly as before —
-    /// this is purely a World-side presentation flag gating which overlay `ContentView` shows, not a
-    /// new `HookPhase` case, so Shared/Rod need no changes.
     @Published private(set) var isShowingCatchCutscene = false
-    /// Ported from `feat/ui-slice`'s `RootView` (ADR-087), restructured in ADR-117: shown on the
-    /// first "Start Fishing" after install (or after `resetProgression()`), not on every one —
-    /// `hasSeenTutorial` gates it. Advanced/dismissed by Rod's own "Next"/"Skip Tutorial" buttons
-    /// (`advanceTutorialStep()`/`dismissTutorial()`, driven by `RodState.tutorialAdvanceRequested`/
-    /// `tutorialSkipRequested` edges in `handleState(_:)`), not by tapping `TutorialView` itself.
     @Published private(set) var isShowingTutorial = false
-    /// ADR-117: which `TutorialView.steps` entry is currently shown — the single source of truth
-    /// for both `TutorialView`'s own rendering and what gets mirrored to Rod via
-    /// `NetworkMessage.tutorialState` so its "Next"/"Skip Tutorial" controls know the step count.
     @Published private(set) var tutorialStepIndex = 0
+    @Published private(set) var practice: ReelPractice?
+    @Published private(set) var isShowingFishLog = false
     @Published private(set) var lastError: String?
     @Published private(set) var fps: Double = 0
-    /// Debug pair for diagnosing cast direction: where a perfectly straight-ahead cast of the
-    /// same distance would have landed, vs. where this cast actually landed. Set together at
-    /// splash in `simulateFlyingHook(deltaTime:)`; both `nil` until the first successful cast.
     @Published private(set) var debugPlayerFacingCoordinate: SIMD3<Float>?
     @Published private(set) var debugCastLandingCoordinate: SIMD3<Float>?
-    /// Debug: the aim angle (degrees, 0 = straight ahead, + = right, - = left) at each stage of
-    /// `launchHook(solution:)`, captured *before* the cone clamp so a clamped landing coordinate
-    /// can't hide how far off the true unclamped angle actually is. Set together at launch.
     @Published private(set) var debugRawAimDegrees: Float?
     @Published private(set) var debugCorrectedAimDegrees: Float?
 
     private let transport: TransportHost
 
-    /// Real-world-scale water plane sits at y=0; the rod is held near the dock's outer tip
-    /// rather than at world origin (which is now the middle of an 80x60 m lake).
     private let waterHeight: Float = 0
     private let gravity: Float = 4.0
 
-    /// ADR-115/116: the two knobs for cast distance (meters) — change these directly, no trig
-    /// required. Everything else (the launch speed curve, the cast-meter's zone-color boundaries)
-    /// is derived from them below. Replaces a fixed `castSpeed = 5.0` (max range ~24 m) whose min/
-    /// max distances only had meaning via the projectile range formula, requiring that trig to be
-    /// hand-solved every time someone wanted to change the cast distance range.
+    /// Metres. Change these two to tune cast distance.
     private let minCastDistance: Float = 3.0
     private let maxCastDistance: Float = 18.0
 
-    /// Angles (radians) `Rod`'s `CastResolver` uses at power=0/power=1 (its `minimumLaunchAngle`/
-    /// `maximumLaunchAngle` defaults, `Shared/Gameplay/CastResolver.swift`) — World has no direct
-    /// reference to Rod's resolver config, only the resulting `solution.launchAngle` it streams
-    /// over per cast, so these mirror those defaults' *values* for the derivations below. If Rod's
-    /// `CastResolver` config ever changes from its defaults, these need updating to match.
+    /// Must match `CastResolver`'s launch angles.
     private let minPowerLaunchAngle: Float = 0.15
     private let maxPowerLaunchAngle: Float = 0.65
 
-    /// Launch speed (m/s) at power=0/power=1, each derived by solving the flat-ground projectile
-    /// range formula `range = speed^2 * sin(2 * angle) / gravity` for `speed` so that end of the
-    /// power range lands exactly `minCastDistance`/`maxCastDistance` away. `launchHook(solution:)`
-    /// linearly interpolates between these by power (see `castLaunchSpeed(forPower:)`).
     private var minPowerSpeed: Float {
         sqrt(minCastDistance * gravity / sin(2 * minPowerLaunchAngle))
     }
@@ -106,17 +58,10 @@ final class WorldViewModel: ObservableObject {
         sqrt(maxCastDistance * gravity / sin(2 * maxPowerLaunchAngle))
     }
 
-    /// Shared by `launchHook(solution:)` (the real cast) and `castZoneBoundaryPowers` (the cast
-    /// meter's zone-color math) so both always agree on the exact same speed-vs-power curve.
     private func castLaunchSpeed(forPower power: Float) -> Float {
         minPowerSpeed + power * (maxPowerSpeed - minPowerSpeed)
     }
 
-    /// World's own estimate of Rod's `CastResolver.launchAngle` — linear between
-    /// `minPowerLaunchAngle`/`maxPowerLaunchAngle` by power, matching `CastResolver`'s own formula
-    /// (`config.minimumLaunchAngle + (config.maximumLaunchAngle - config.minimumLaunchAngle) *
-    /// normalizedPower`). Only used for the offline zone-boundary estimate below — an actual cast
-    /// always uses the real `solution.launchAngle` Rod computed and streamed over.
     private func castLaunchAngle(forPower power: Float) -> Float {
         minPowerLaunchAngle + power * (maxPowerLaunchAngle - minPowerLaunchAngle)
     }
@@ -126,8 +71,7 @@ final class WorldViewModel: ObservableObject {
         return speed * speed * sin(2 * castLaunchAngle(forPower: power)) / gravity
     }
 
-    /// Inverts `castDistance(forPower:)` via bisection (monotonic increasing in power, so this
-    /// always converges) — used to find which power produces a given target distance.
+    /// Inverse of `castDistance(forPower:)`.
     private func castPower(forDistance target: Float) -> Float {
         var low: Float = 0
         var high: Float = 1
@@ -142,180 +86,58 @@ final class WorldViewModel: ObservableObject {
         return (low + high) / 2
     }
 
-    /// Power fractions (0...1) at which a cast crosses from green->yellow and yellow->red —
-    /// thirds of the `minCastDistance...maxCastDistance` range, matching `FishFightController.
-    /// CastZone`'s own equal-thirds split, just expressed in POWER space (not distance space)
-    /// since that's the axis `CastMeterView`'s gradient is actually drawn across. Computed once
-    /// from constants via `castPower(forDistance:)`, not per-frame — exposed so the cast meter's
-    /// color zones calculate themselves from `minCastDistance`/`maxCastDistance` instead of
-    /// assuming distance splits evenly across power (it doesn't — the range formula is nonlinear).
     lazy var castZoneBoundaryPowers: (green: Float, yellow: Float) = {
         let range = maxCastDistance - minCastDistance
         let greenEnd = minCastDistance + range / 3
         let yellowEnd = minCastDistance + range * 2 / 3
         return (castPower(forDistance: greenEnd), castPower(forDistance: yellowEnd))
     }()
-    /// m/s-per-unit-`reelSpeed` multiplier converting Rod's normalized `0...1` reel input into the
-    /// actual hook-closing speed used by `reelHook(deltaTime:)`'s **empty-retrieve** case only (no
-    /// fish on hook — retrieving a bare line, where there's no tension to manage). Raised 3.0 ->
-    /// 4.5 (ADR-039 retune, "ketika reel, jarak ikan ke tariknya terlalu pelan"), then cut a
-    /// further 25% -> 3.375 ("kurangin keduanya by 25%"). A later retune replaced this constant
-    /// for the *actual fight* case with `FishFightController.reelPullSpeed`'s tension-scaled
-    /// risk/reward curve — this flat value now only governs the unrelated empty-retrieve path.
     private let reelSpeed: Float = 3.375
 
-    /// Half-angle (radians) of the allowed cast cone around the camera's fixed forward direction
-    /// (-Z, per `makePlayerCamera()` — the camera never rotates dynamically, so this stays a
-    /// constant, not a live basis vector). 135° total, so ±67.5° either side of straight ahead.
-    /// Originally a compensating clamp for an unreliable tip-position-derived aim (see
-    /// `CHECKPOINT.md`'s history) — kept as a safety bound now that `launchHook(solution:)` derives
-    /// cast direction directly from `RodState.orientation.heading` (ADR-080), the same source
-    /// `updateRodPose()` uses for the rod's own visual rotation, so a player swinging the rod hard
-    /// to one side can't cast directly backward past the camera's own field of view.
+    /// Radians, either side of straight ahead.
     private let castConeHalfAngle: Float = 135 * .pi / 180 / 2
 
     // MARK: - Debug: Forward Reference Ray (disabled, kept for later re-enabling)
-    // /// Debug: length (meters) of the always-visible reference line drawn from `dockAnchorPosition`
-    // /// straight along the camera's fixed forward (-Z), so "does the pier actually extend where the
-    // /// cast math assumes forward is" can be checked by eye against the rendered dock/water, rather
-    // /// than inferred from cast landing spots alone. Long enough to reach well past the dock into
-    // /// open water regardless of the dock's exact length.
     // private let debugForwardRayLength: Float = 20
 
-    /// World-space position of the first-person camera, near the dock's tip (tip itself is at
-    /// `z ≈ -4.5`), facing open water — the asset repo's own validated "natural casting position"
-    /// (see its CHECKPOINT.md CP41).
-    ///
-    /// **Not the literal tip (`z = -3.2`) any more.** That position, combined with a dead-level
-    /// camera (matching the source .blend's `player_pov`, which has no pitch), put the *visible*
-    /// ground/water crossover point (where `tan(halfFOV) = eyeHeight / distance` — ~3.7 m out, at
-    /// this camera's 46.4°-vertical FOV and 1.6 m eye height) **past the dock's edge entirely** —
-    /// every pixel of "ground" in frame was already over open water, so nothing on screen read as
-    /// "standing on a dock." User feedback: "we still need to let the user know he is fishing on a
-    /// dock somehow." Fixed by pulling back to `z = -1.5` (still much closer to the tip than the
-    /// original shore-half `+3.2`) **and** adding `cameraPitchDownDegrees` of downward tilt so the
-    /// ground/water crossover distance shrinks enough to land *before* the tip — putting a visible
-    /// strip of dock decking in the lower frame, with the tip/water's edge visible beyond it, before
-    /// the rod and open lake. Verified by direct screenshot, not just computed by trig (the formula
-    /// is a first-order planar-ground estimate; the dock deck itself sits at a slightly different
-    /// height than open water, and FOV/aspect details aren't perfectly reflected in a back-of-envelope
-    /// calculation) — iterate the constants below and re-check live if the dock ever disappears from
-    /// frame again after some other camera-related change.
     private let playerCameraPosition: SIMD3<Float> = [0, 2.4, -1.5]
 
-    /// Downward camera tilt (degrees) added on top of the dead-level `player_pov` reference pose,
-    /// so the dock deck is visible in frame from `playerCameraPosition` (see its doc comment) — a
-    /// deliberate, small deviation from "matches the Blender camera exactly," justified by needing
-    /// the player to visually read as standing on a dock, not floating on the water.
-    ///
-    /// **Reduced from 12° to 6°** — at 12° the sky was compressed to a thin strip at the very top
-    /// of frame (~13% of the visible height in a test screenshot) while water dominated over half
-    /// of it; comparing directly against the asset repo's own Blender preview render (which the
-    /// user pointed to explicitly) showed a much more even split — sky roughly a third of the
-    /// frame, not a sliver. 6° keeps enough tilt for the dock to still read in the lower frame
-    /// (verified live, not just computed) while giving the sky room to actually read as sky.
     private let cameraPitchDownDegrees: Float = 6
 
-    /// First-person hold position for the rod handle, in world space (not parented to the camera,
-    /// so it doesn't automatically follow `cameraPitchDownDegrees` — tuned by eye to still read
-    /// correctly in frame at the new camera position/tilt). Derived from the asset repo's own
-    /// preview rig: in the source .blend, `rod_main` is parented directly to the `player_pov` camera
-    /// with local offset (0.22, -0.45, -0.60) (x=right, y=up, z=forward). Applied here as a
-    /// world-space offset from `playerCameraPosition`: world = (0, 2.4, -1.5) + (0.22, -0.45, -0.60)
-    /// = (0.22, 1.95, -2.1).
-    ///
-    /// Kept as a fixed constant rather than driven by live Nearby Interaction distance/direction —
-    /// per ADR-019/ADR-018, the rod root stays at a stable camera-relative offset; only the hook
-    /// receives cast trajectory and moves through the scene.
     private let dockAnchorPosition: SIMD3<Float> = [0.22, 1.95, -2.1]
 
-    /// Horizontal (X/Z) distance from `hookLiftTargetPosition` at which a reeled-in hook lands
-    /// immediately (ADR-061) — the catch/empty-retrieve resolves in the same tick the hook crosses
-    /// inside this radius, rather than climbing toward the target first. `driftHookAway` still
-    /// treats this as a zone boundary for its own escaping-fish visual (full 3D drift back down
-    /// toward the water once inside it, horizontal-only outside it). Outside this distance,
-    /// `reelHook` stays pinned at `waterHeight` and only moves horizontally, so reeling in reads as
-    /// the bobber sliding across the water toward the dock until the final, instant landing.
+    /// Metres.
     private let hookLiftDistance: Float = 1.0
 
-    /// Where `reelHook`/`driftHookAway`'s near-zone (within `hookLiftDistance`) motion and the
-    /// catch/empty-retrieve resolution distance converge to — deliberately a *different* point than
-    /// `dockAnchorPosition` (ADR-043). `dockAnchorPosition` is a rendering-only anchor (ADR-019: the
-    /// rod root's fixed camera-relative offset) that happens to sit at `[0.22, 1.95, -2.1]`, well
-    /// inside `dock_main.usdz`'s own measured footprint (X in [-2.04, 2.04], Z in [-4.5, 4.5], loaded
-    /// and inspected directly via `Entity(contentsOf:).visualBounds`, not eyeballed) — using it as the
-    /// hook's lift destination meant the last meter of reel-in rose straight up through the solid deck
-    /// geometry at that XZ, reading as the bobber clipping through the pier (ADR-043's reported bug).
-    /// `hookLiftTargetPosition` keeps the same X (0.22, still a straight pull under the rod's own
-    /// centerline) and Y (1.95, still finishing at hand height) but moves Z to -4.7 — just past the
-    /// mesh's measured -4.5 water-facing extreme — so the rise happens in open space in front of the
-    /// dock's edge instead of inside it. Movement still visually continues toward the held rod because
-    /// X/Y match `dockAnchorPosition`; only the point of closest approach in Z changes.
     private let hookLiftTargetPosition: SIMD3<Float> = [0.22, 1.95, -4.7]
 
-    /// Amplitude/frequency of the gentle idle bob applied to a floating hook (`updateBobberFloat`)
-    /// while `.hookInWater` and not being reeled in — a real bobber never sits perfectly still on
-    /// the water, it rides small waves. Deliberately small/slow: this is ambient realism, not a
-    /// gameplay signal (that's `interestDipAmplitude`/`interestDipFrequency` below).
     private let idleBobAmplitude: Float = 0.02
     private let idleBobFrequency: Float = 0.5
-    /// Sharper, faster downward-only dip layered on top of the idle bob while
-    /// `fishFight.isFishInterested` — a fish nibbling visibly tugs the float toward (and briefly
-    /// under) the surface before the real bite, instead of the bite happening with zero visual
-    /// warning ("celap celup," matching real bobber fishing). `-abs(sin(...))` keeps every dip
-    /// downward, never lifting the float unrealistically high.
     private let interestDipAmplitude: Float = 0.06
     private let interestDipFrequency: Float = 2.0
     private var bobberBobPhase: Float = 0
 
-    /// Line tension (see `lineTension(for:)`) held during the catch cutscene (ADR-074) instead of
-    /// relaxing to `0` for the whole `.result` phase as before — a slack line read as disconnected
-    /// from the fish right when the cutscene is trying to show it still hooked. Matches the
-    /// mid-fight `.fishOnHook`/`.reeling` tension so the line still reads taut, not just "not
-    /// obviously wrong." Only applied while `isShowingCatchCutscene` is true; the rest of `.result`
-    /// (the `ResultView` wait) still relaxes to `0` via `lineTension(for:)`.
     private let catchCutsceneLineTension: Float = 0.8
 
     private var rodRig: RodRigController?
     private var controllerEntity: Entity?
     private var hookEntity: ModelEntity?
-    /// Verlet-simulated fishing line (ADR-108) connecting the rod tip to the hook (when a hook is
-    /// out) or hanging free under gravity (idle). Lives in world/scene space (child of the scene
-    /// root, not the yaw-rotated rig root) so both pinned endpoints are real world positions.
-    /// Replaces `rod_line.usdz`'s short skeletal droop and the earlier rigid single-box line
-    /// (ADR-106/107), neither of which had any dynamics. Stepped each tick by `updateFishingRope()`.
     private var fishingRope: FishingLineRope?
-    /// The hooked fish, the catch cutscene and everything that disturbs the water.
     private let hookedFish = HookedFishScene(water: WaterEffects())
     private let wildlife = Wildlife()
-    /// How far the bobber reaches below its container's origin; that end sits in the fish's mouth.
     private var bobberDraught: Float = 0
-    /// Height of the bobber's tip above its container's origin, where the line is tied.
     private var bobberTop: Float = 0
     private var playerCamera: Entity?
     private var hookVelocity = SIMD3<Float>.zero
     private var castLaunchPosition = SIMD3<Float>.zero
     private var pendingCastSolution: CastSolution?
-    /// ADR-134: which named moment of the gameplay-gated tutorial is active — index into
-    /// `TutorialView.steps`, named here for readability at every gating call site below. Step
-    /// `.intro` still advances via Rod's own buttons; every later step auto-advances from a real
-    /// gameplay event, live, with no pause — "waktu aku nge cast dari tutorial, harusnya langsung
-    /// cast aja... gausah ada pause menu itu."
     private enum TutorialStepKind: Int {
         case intro, startCast, cast, waitForBite, reelFight, end
     }
     private var currentTutorialStep: TutorialStepKind? { TutorialStepKind(rawValue: tutorialStepIndex) }
-    /// Last tension band sent to Rod (ADR-039); `nil` outside a fight. See `syncTensionBand()`.
     private var lastSentTensionBand: FishFightController.TensionBand?
     private var hasStarted = false
 
-    /// Drives the simulation from RealityKit's own per-frame scene update, with a real
-    /// `event.deltaTime` — replaces a previous hand-rolled `Task.sleep(nanoseconds: 16_666_667)`
-    /// loop, which ran on its own imprecise clock decoupled from the actual render cadence
-    /// (`Task.sleep` has no frame-pacing guarantee and drifts under load, which read as laggy/
-    /// uneven rod motion independent of any network latency). Set up once from the `RealityView`
-    /// `make` closure; gated by `hasStarted` rather than torn down on `stop()`, so the same
-    /// subscription survives `start()`/`stop()` cycles without needing to recreate it.
     private var frameUpdateSubscription: EventSubscription?
     private var fpsFrameCount = 0
     private var fpsElapsedTime: TimeInterval = 0
@@ -327,8 +149,6 @@ final class WorldViewModel: ObservableObject {
         transport: TransportHost
     ) {
         self.transport = transport
-        // `screen` starts (and stays) `.loading` until `sceneDidFinishLoading()` fires — the
-        // onboarding-vs-menu decision below now happens there instead of here (ADR-082).
         loadingStartedAt = Date()
 
         transport.onStateChange = { [weak self] state in
@@ -336,23 +156,14 @@ final class WorldViewModel: ObservableObject {
                 self?.connectionState = state
                 guard let self else { return }
                 if state == .disconnected || state == .failed {
-                    // Rod is now the sole authority for the session boundary (ADR-038), driven by
-                    // `RodState.isFishing` arriving over `.state` — but a dropped connection means
-                    // no more `.state` messages ever arrive, so `screen` would otherwise stay stuck
-                    // on `.playing` forever with no controller left to press "End Fishing." Fail
-                    // safe back to the menu instead.
+                    self.isShowingFishLog = false
                     self.returnToMenu()
                     return
                 }
                 guard state == .ready else { return }
-                // A dropped `.hookPhase` message during a prior disconnect would otherwise leave
-                // Rod stuck believing an old phase forever (MultipeerConnectivity does not retry
-                // a `send()` that failed outright) — resync on every reconnect so a transient drop
-                // can't permanently block casting/reeling on the Rod side.
+                // Rod may have missed changes while disconnected.
                 self.lastError = nil
                 Task { await self.send(.hookPhase(self.hookPhase)) }
-                // ADR-128: same reasoning as the `.hookPhase` resync above — Rod's local caught-
-                // species copy has no other way to catch up after a dropped connection.
                 Task { await self.send(.caughtSpecies(self.fishFight.caughtSpeciesIDs)) }
             }
         }
@@ -374,6 +185,15 @@ final class WorldViewModel: ObservableObject {
             self?.fishFight.isMachineNext = true
             self?.sounds.machineArmed()
         }
+        #if DEBUG
+        // Debug: puts that fish on the next bite. 9 and 7 belong to `presenterKeys`.
+        speciesKeys = [
+            ("1", "skipjack_tuna"), ("2", "mekong_giant_catfish"), ("3", "grouper"), ("4", "giant_trevally"),
+            ("5", "yellowfin_tuna"), ("6", "bluefin_tuna"), ("8", "marlin"), ("0", "sailfish")
+        ].map { key, id in
+            SecretKeys(key) { [weak self] in self?.fishFight.nextSpeciesID = id }
+        }
+        #endif
 
         Task {
             do {
@@ -389,16 +209,12 @@ final class WorldViewModel: ObservableObject {
         transport.disconnect()
         hasStarted = false
         presenterKeys?.stop()
+        #if DEBUG
+        speciesKeys.forEach { $0.stop() }
+        #endif
         sounds.stopAll()
     }
 
-    /// Player-facing recovery action on World's Main Menu (ADR-061): the Rod<->World BLE link has
-    /// been reported to wedge itself into a state that never reconnects on its own, previously
-    /// only recoverable by force-quitting and relaunching World. Tears down whatever
-    /// connection/scan state `transport` currently holds and starts fresh — the same
-    /// disconnect-then-connect sequence `stop()`/`start()` would run across a full relaunch, just
-    /// without losing `screen`/`fishFight`/progression state along with it. Safe to call from any
-    /// `connectionState`, including mid-scan or mid-connect.
     func retryConnection() {
         transport.disconnect()
         Task {
@@ -411,12 +227,9 @@ final class WorldViewModel: ObservableObject {
         }
     }
 
-    /// The Rod this session is paired with (see `PairedDeviceStore`), for display on the Main
-    /// Menu — `nil` until the first successful connection ever completes.
     var pairedDeviceName: String? { transport.pairedDeviceName }
     var hasPairedDevice: Bool { transport.hasPairedDevice }
 
-    /// Lets go of the current Rod and offers the ones nearby instead (`rodChoices`).
     func forgetPairedDevice() {
         transport.forgetPairedDevice()
     }
@@ -425,17 +238,73 @@ final class WorldViewModel: ObservableObject {
         transport.connect(toRod: rod.id)
     }
 
-    /// Resets tier-unlock progression back to Level 1 — the player's way to replay the unlock
-    /// curve without reinstalling or clearing app data by hand. ADR-117: also clears
-    /// `hasSeenTutorial`, so the tutorial plays again once from the top on the next "Start
-    /// Fishing" — "lakuin aja tutorial di awal ketika reset progress" (just run the tutorial at
-    /// the start when progress is reset).
     func resetProgression() {
         fishFight.resetProgression()
         Self.hasSeenTutorial = false
+        Self.hasPractised = false
     }
 
-    // MARK: - Onboarding (ADR-064)
+    // MARK: - Reeling practice
+
+    private static let hasPractisedKey = "world.hasPractisedReeling"
+
+    private static var hasPractised: Bool {
+        get { UserDefaults.standard.bool(forKey: hasPractisedKey) }
+        set { UserDefaults.standard.set(newValue, forKey: hasPractisedKey) }
+    }
+
+    private func beginPractice() {
+        guard screen == .playing, hookPhase == .idle, practice == nil else { return }
+        pendingCastSolution = nil
+        practice = ReelPractice()
+        setHookPhase(.practice)
+    }
+
+    private func finishPractice() {
+        guard practice != nil else { return }
+        practice = nil
+        Self.hasPractised = true
+        fishFight.resetForNewCast()
+        hookedFish.hide()
+        hookEntity?.isEnabled = false
+        setHookPhase(.idle)
+        beginTutorialIfNeeded()
+    }
+
+    private func updatePractice(deltaTime: Float) {
+        guard var next = practice else { return }
+        guard next.isPaused else {
+            updateFight(deltaTime: deltaTime)
+            return
+        }
+        let isRoundStarting = next.advancePause(deltaTime: deltaTime)
+        practice = next
+        if isRoundStarting { beginPracticeRound() }
+    }
+
+    private func beginPracticeRound() {
+        guard let hookEntity else { return }
+        hookEntity.position = [hookLiftTargetPosition.x, waterHeight, hookLiftTargetPosition.z - ReelPractice.startDistance]
+        hookEntity.orientation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        hookEntity.isEnabled = true
+        fishLane = nil
+        fishFight.beginPracticeFight()
+        emit(.fishBite)
+    }
+
+    private func endPracticeRound(_ outcome: ReelPractice.Outcome) {
+        practice?.endRound(outcome)
+        fishFight.resetForNewCast()
+        hookedFish.hide()
+        hookEntity?.isEnabled = false
+        switch outcome {
+        case .landed: emit(.catchFish)
+        case .snapped: emit(.lineBreak)
+        case .escaped: emit(.fishEscaped)
+        }
+    }
+
+    // MARK: - Onboarding
 
     private static let hasSeenOnboardingKey = "world.hasSeenOnboarding"
 
@@ -443,42 +312,37 @@ final class WorldViewModel: ObservableObject {
         UserDefaults.standard.bool(forKey: hasSeenOnboardingKey)
     }
 
-    /// Called from `OnboardingView`'s final page — persists so onboarding is never shown
-    /// automatically again (see `init`), then returns to the normal Main Menu, which itself
-    /// takes over with live calibration guidance if the rod isn't calibrated yet.
     func completeOnboarding() {
         UserDefaults.standard.set(true, forKey: Self.hasSeenOnboardingKey)
         screen = .mainMenu
     }
 
-    /// Main Menu's "How to Play" — lets a returning player revisit the intro pages on demand.
-    /// Deliberately does not touch the persisted flag or any calibration state; only reachable
-    /// from `.mainMenu` so it can't interrupt an active session.
     func showOnboarding() {
         guard screen == .mainMenu else { return }
         screen = .onboarding
     }
 
-    // MARK: - Tutorial (ADR-087, restructured ADR-117)
+    // MARK: - Tutorial
 
     private static let hasSeenTutorialKey = "world.hasSeenTutorial"
 
-    /// Persisted so the tutorial only auto-shows once per progression cycle — cleared by
-    /// `resetProgression()`, set once the player reaches the end or presses "Skip Tutorial".
     private static var hasSeenTutorial: Bool {
         get { UserDefaults.standard.bool(forKey: hasSeenTutorialKey) }
         set { UserDefaults.standard.set(newValue, forKey: hasSeenTutorialKey) }
     }
 
-    /// ADR-134: single choke point for every tutorial-step transition except `dismissTutorial()`
-    /// itself.
     private func advanceTutorial(to step: TutorialStepKind) {
         tutorialStepIndex = step.rawValue
         sendTutorialState()
     }
 
-    /// Reaching step `.end` and completing it (pressing "Start Casting" again, or ending fishing).
-    /// Persists `hasSeenTutorial` so it doesn't auto-show again until `resetProgression()`.
+    private func beginTutorialIfNeeded() {
+        guard !Self.hasSeenTutorial else { return }
+        isShowingTutorial = true
+        tutorialStepIndex = 0
+        sendTutorialState()
+    }
+
     func dismissTutorial() {
         isShowingTutorial = false
         tutorialStepIndex = 0
@@ -486,10 +350,6 @@ final class WorldViewModel: ObservableObject {
         sendTutorialState()
     }
 
-    /// Mirrors the tutorial's current visibility/step to Rod (`NetworkMessage.tutorialState`) so
-    /// its "Next"/"Skip Tutorial" buttons know when to show themselves and what step count to
-    /// display — called on every visibility/step change, not just once, since Rod has no other way
-    /// to learn this (World owns the tutorial's whole state machine).
     private func sendTutorialState() {
         let isActive = isShowingTutorial
         let stepIndex = tutorialStepIndex
@@ -497,9 +357,6 @@ final class WorldViewModel: ObservableObject {
         Task { await send(.tutorialState(isActive: isActive, stepIndex: stepIndex, stepCount: stepCount)) }
     }
 
-    /// Called once from `ContentView`'s `RealityView` `make` closure. Subscribes to the scene's
-    /// real per-frame update event so the simulation ticks in lockstep with actual rendering
-    /// instead of a separate, imprecise timer.
     func attachFrameLoop(to content: some RealityViewContentProtocol) {
         guard frameUpdateSubscription == nil else { return }
         frameUpdateSubscription = content.subscribe(to: SceneEvents.Update.self) { [weak self] event in
@@ -515,8 +372,6 @@ final class WorldViewModel: ObservableObject {
         tick(deltaTime: deltaTime)
     }
 
-    /// Rolling FPS measured over a half-second window rather than a raw
-    /// `1 / deltaTime` per frame, which would jump around too much to read at a glance.
     private func updateFPS(deltaTime: TimeInterval) {
         fpsFrameCount += 1
         fpsElapsedTime += deltaTime
@@ -526,23 +381,10 @@ final class WorldViewModel: ObservableObject {
         fpsElapsedTime = 0
     }
 
-    /// Set once, in `init`, the instant `.loading` begins — `sceneDidFinishLoading()` measures
-    /// elapsed time against it to enforce `minimumLoadingScreenDuration`.
     private let loadingStartedAt: Date
 
-    /// Floor on how long `.loading` stays visible, regardless of how fast the actual asset load
-    /// finishes (requested directly: "kasih delay 10 detik dong ke loading screen"). Without this,
-    /// a fast load could flash the loading screen for a fraction of a second — not long enough to
-    /// actually read the screen ADR-082 just added.
     private static let minimumLoadingScreenDuration: TimeInterval = 10
 
-    /// Called once, from `ContentView`'s `RealityView` `make` closure, right after
-    /// `makeSceneEntity()`'s assets are added to the scene (ADR-082/ADR-083). Moves `screen` off
-    /// `.loading` for the only time it ever changes away from it — the same
-    /// onboarding-vs-menu decision `init` used to make immediately now waits for the actual asset
-    /// load to finish (plus `minimumLoadingScreenDuration`, whichever is longer) first. `async`
-    /// so it can `Task.sleep` out the remainder itself, in the same async context the `RealityView`
-    /// `make` closure already runs in — no separate `Task {}`/timer needed.
     func sceneDidFinishLoading() async {
         guard screen == .loading else { return }
         let elapsed = Date().timeIntervalSince(loadingStartedAt)
@@ -572,13 +414,9 @@ final class WorldViewModel: ObservableObject {
         controllerEntity = rig.root
         rodRig = rig
 
-        // ADR-109: `hookEntity` is the container gameplay positions and orients; the bobber model is
-        // a child, so `launchHook`'s scale reset and the catch cutscene never distort its own shape.
         let hook = ModelEntity()
         hook.name = "Hook"
         if let bobber = try? await Entity(named: "prop_bobber_01") {
-            // The model's origin is its painted waterline; the container rides `bobberFloatHeight`
-            // above the surface, so this puts the stripe back at the water.
             bobber.position.y = -bobberFloatHeight
             hook.addChild(bobber)
             let bounds = bobber.visualBounds(relativeTo: hook)
@@ -589,10 +427,6 @@ final class WorldViewModel: ObservableObject {
         hookEntity = hook
         root.addChild(hook)
 
-        // ADR-108: verlet fishing-line rope, added to the scene root (world space) and stepped each
-        // tick by `updateFishingRope()`. The short skeletal `rod_line.usdz` droop is hidden once and
-        // for all here — the rope now owns the line's whole visual role (ADR-109: shown only once the
-        // hook is in the water, connecting the tip to the bobber).
         let rope = FishingLineRope()
         fishingRope = rope
         root.addChild(rope.root)
@@ -611,10 +445,6 @@ final class WorldViewModel: ObservableObject {
     }
 
     // MARK: - Debug: Forward Reference Ray (disabled, kept for later re-enabling)
-    // /// Debug: a thin, always-visible line from `dockAnchorPosition` straight along the camera's
-    // /// fixed forward (-Z) — see `debugForwardRayLength`'s doc comment. `UnlitMaterial` so it reads
-    // /// as a flat, unmistakable reference color regardless of scene lighting/shadow, rather than
-    // /// blending into whatever's behind it.
     // private func makeDebugForwardRay() -> Entity {
     //     let ray = ModelEntity(
     //         mesh: .generateBox(size: [0.03, 0.03, debugForwardRayLength]),
@@ -625,17 +455,7 @@ final class WorldViewModel: ObservableObject {
     //     return ray
     // }
 
-    /// `RealityView` in non-AR ("virtual") mode has no ARKit device camera to fall back on, and
-    /// provides no default first-person viewpoint of its own — without an explicit camera entity,
-    /// it auto-frames the whole scene's bounding box from an arbitrary vantage point, which is what
-    /// produced the "standing underwater looking up at the dock" bug. This builds that camera.
-    ///
-    /// Positioned at `playerCameraPosition`, facing -Z and tilted down by
-    /// `cameraPitchDownDegrees` (see that constant's doc comment for why — keeping the dock deck
-    /// visible in frame, not a dead-level match to the source .blend's `player_pov` any more).
-    /// Verified against `dock_main.usdz`/`terrain_underwater.usdz` world-space geometry (loaded
-    /// through RealityKit, not just read from the source .blend): the open-water/dock-tip side is
-    /// -Z, the shore side is +Z, so -Z is "out over the lake" from any point along the dock.
+    /// Non-AR `RealityView` has no camera of its own.
     private func makePlayerCamera() -> Entity {
         let camera = PerspectiveCamera()
         camera.name = "PlayerCamera"
@@ -657,16 +477,7 @@ final class WorldViewModel: ObservableObject {
         )
     }
 
-    /// Swings the camera to trail behind and above the hook, looking straight at it. Originally a
-    /// flight-only debug aid; now also active through the whole fight (`.fishOnHook`/`.reeling`,
-    /// ADR-039 — "camera langsung geser lagi ke hook biar proses reel nya jadi lebih dramatis"),
-    /// so the tug-of-war (fish dragging line out, player reeling it back) is watched up close
-    /// instead of as a distant dot, and through the catch cutscene (ADR-046 — "butuh cameranya
-    /// langsung ke bomber dan ikan yang ketangkep, biar beneran kaya cut scene") at a dedicated,
-    /// slowly-dollying-in offset (ADR-048) so the jump actually reads as a cut, not just the same
-    /// trailing shot. Snaps back to the player pose for every other phase — including the rest of
-    /// `.result`, once the cutscene itself has ended — so the camera returns home between bites.
-    private func updateCameraFollow() {
+    private func updateCameraFollow(deltaTime: Float) {
         guard let playerCamera, let hookEntity else { return }
 
         if let view = hookedFish.camera {
@@ -674,42 +485,38 @@ final class WorldViewModel: ObservableObject {
             return
         }
 
-        let followsHook = hookPhase == .flying || hookPhase == .fishOnHook || hookPhase == .reeling
+        let followsHook = hookPhase == .flying || (hookPhase.isFight && hookEntity.isEnabled)
         guard followsHook else {
+            followedHookX = hookEntity.position.x
             resetCameraToPlayerPose(playerCamera)
             return
         }
 
-        // Low enough to keep the far bank in view, but climbing over the end of the dock as the hook
-        // comes in, because the camera trails behind it.
         let nearDock = min(1, max(0, (hookEntity.position.z + 9) / 3))
         let distance = hookedFish.viewingDistance
         let closeness = distance / 2.7
+        let blend = fishFight.rhythm == nil ? 1 : 1 - exp(-4 * deltaTime)
+        followedHookX += (hookEntity.position.x - followedHookX) * blend
+        let followed = SIMD3<Float>(followedHookX, hookEntity.position.y, hookEntity.position.z)
         playerCamera.look(
-            at: hookEntity.position + [0, 0.45 * closeness, 0],
-            from: hookEntity.position + [0, 1.25 * closeness + 0.55 * nearDock, distance],
+            at: followed + [0, 0.45 * closeness, 0],
+            from: followed + [0, 1.25 * closeness + 0.55 * nearDock, distance],
             relativeTo: nil
         )
+        shakeCamera(playerCamera, distance: distance, deltaTime: deltaTime)
     }
 
-    /// Dismisses a showing result screen, allowing the next cast. Called from `handle(_:)` the
-    /// instant Rod reports an armed cast (ADR-061) — World's `ResultView` no longer has its own
-    /// dismiss button, since pressing "Start Casting" on Rod is now the single action that both
-    /// dismisses the result and starts the next attempt.
-    ///
-    /// **Also requires `!isShowingCatchCutscene` (ADR-085).** `hookPhase` becomes `.result` the
-    /// instant the catch resolves — at the very *start* of the cutscene, not the end, since
-    /// `tick()`'s `case .result:` branch needs it to keep animating the cutscene forward every
-    /// frame. Rod's "Start Casting" button only checks `hookPhase`, so without this guard, a press
-    /// during the cutscene would flip `hookPhase` to `.idle` immediately and freeze the cutscene
-    /// mid-animation (`tick()` would stop entering `case .result:`, so `updateCatchCutscene` would
-    /// simply never run again) while `isShowingCatchCutscene` stayed stuck `true`. Rod's armed
-    /// press isn't lost, just deferred: `isCastingArmed` stays `true` on Rod's side, `handleState(_:)`
-    /// re-checks it on every incoming `.state` message, so the instant the cutscene's own
-    /// completion flips `isShowingCatchCutscene` false, the very next `.state` message dismisses
-    /// the result and arms the next cast — reads as "the button becomes active once the fish/
-    /// 'CATCH!!' cutscene disappears," as requested, without needing to teach Rod about
-    /// `isShowingCatchCutscene` at all.
+    private func shakeCamera(_ camera: Entity, distance: Float, deltaTime: Float) {
+        guard shake > 0.01, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        shakeTime += deltaTime
+        let offset = SIMD2<Float>(
+            sin(shakeTime * 71) + 0.6 * sin(shakeTime * 113),
+            sin(shakeTime * 83) + 0.6 * sin(shakeTime * 131)
+        ) * shake * 0.022 * distance
+        camera.position += camera.orientation.act([offset.x, offset.y, 0])
+        shake *= exp(-4.5 * deltaTime)
+    }
+
     func continueFishing() {
         guard hookPhase == .result, !isShowingCatchCutscene else { return }
         hookedFish.hide()
@@ -717,37 +524,19 @@ final class WorldViewModel: ObservableObject {
         setHookPhase(.idle)
     }
 
-    /// Reactive, not button-driven (ADR-038): called from `handle(_:)` when `RodState.isFishing`
-    /// flips true/false, and as a fail-safe from `transport.onStateChange` if Rod disconnects
-    /// mid-session. Unlike the old button-driven version this isn't gated to
-    /// `hookPhase == .result` — the player can press "End Fishing" on Rod at any point, not just
-    /// after a catch — so it resets whatever fight/hook state was in progress. Does not disconnect
-    /// Rod; the transport connection is left running so starting again doesn't need to
-    /// rediscover/reconnect.
     private func returnToMenu() {
-        // Also skip while `.loading` (ADR-082) — a disconnect arriving before the async asset
-        // load finishes must not skip past the loading screen (and the first-launch onboarding
-        // decision `sceneDidFinishLoading()` still owns) straight to the menu.
+        // The scene is still loading underneath.
         guard screen != .mainMenu, screen != .loading else { return }
         hookVelocity = .zero
         hookEntity?.isEnabled = false
         hookedFish.hide()
         isShowingCatchCutscene = false
-        // ADR-126: this is the *other* place `isShowingCatchCutscene` flips false — an abrupt
-        // "End Fishing"/disconnect while the cutscene is still playing. `updateCatchCutscene`'s own
-        // natural-completion path already calls this; without it here too, `sounds
-        // .isDuckedForCatchCutscene` gets stuck `true` forever whenever a fight is abandoned
-        // mid-cutscene, permanently blocking `idle` (and everything else) from ever restarting —
-        // "ketika balik ke main menu, idle ga ke play lagi."
         sounds.catchCutsceneEnded()
-        // ADR-133: reaching step `.end` and then ending fishing completes the tutorial (marks
-        // `hasSeenTutorial`), same as pressing "Start Casting" again there (`handleState(_:)`).
-        // Anywhere earlier than `.end`, ending fishing just hides the tutorial without marking it
-        // seen — the plain `isShowingTutorial = false` below already covers that early-exit case.
         if isShowingTutorial, currentTutorialStep == .end {
             dismissTutorial()
         }
         isShowingTutorial = false
+        practice = nil
         fishFight.resetForNewCast()
         setHookPhase(.idle)
         screen = .mainMenu
@@ -759,7 +548,6 @@ final class WorldViewModel: ObservableObject {
         sounds.handlePhaseChange(phase)
         Task { await send(.hookPhase(phase)) }
 
-        // ADR-134: step `.waitForBite` auto-advances the instant a fish is actually hooked.
         if isShowingTutorial, phase == .fishOnHook, currentTutorialStep == .waitForBite {
             advanceTutorial(to: .reelFight)
         }
@@ -767,8 +555,8 @@ final class WorldViewModel: ObservableObject {
 
     private func tick(deltaTime: Float) {
         updateRodPose(deltaTime: deltaTime)
-        updateCameraFollow()
-        // The cutscene camera sits right behind the rod, whose tip would otherwise cut across the fish.
+        updateCameraFollow(deltaTime: deltaTime)
+        // The rod tip would cut across the fish.
         rodRig?.root.isEnabled = !hookedFish.isLifting
         rodRig?.applyLineTension(isShowingCatchCutscene ? catchCutsceneLineTension : lineTension(for: hookPhase))
         rodRig?.applyReelSpin(reelSpeed: rodState.reelSpeed, isReeling: rodState.action == .reeling, deltaTime: deltaTime)
@@ -788,9 +576,6 @@ final class WorldViewModel: ObservableObject {
             case .interested:
                 emit(.fishInterested)
             case .biteAlert:
-                // ADR-088: a bite window just opened — Rod plays a strong haptic and starts
-                // listening for the same forward-flick gesture as a cast release. Hooking itself
-                // happens in `handle(_:)`'s `.hookSet` case, not here.
                 emit(.biteAlert)
             case .gaveUp:
                 emit(.fishGaveUp)
@@ -807,21 +592,9 @@ final class WorldViewModel: ObservableObject {
                 updateCatchCutscene(deltaTime: deltaTime)
             }
         case .fishOnHook, .reeling:
-            if rodState.action == .reeling {
-                reelHook(deltaTime: deltaTime)
-            } else {
-                driftHookAway(deltaTime: deltaTime)
-                setHookPhase(.fishOnHook)
-            }
-
-            if let failure = fishFight.updateFight(
-                deltaTime: deltaTime,
-                isReeling: rodState.action == .reeling,
-                reelSpeed: rodState.reelSpeed,
-                hookDistance: hookDistanceFromRod()
-            ) {
-                resolveFightFailure(failure)
-            }
+            updateFight(deltaTime: deltaTime)
+        case .practice:
+            updatePractice(deltaTime: deltaTime)
         }
 
         wildlife.update(
@@ -834,14 +607,47 @@ final class WorldViewModel: ObservableObject {
         updateFishingRope(deltaTime: deltaTime)
 
         sounds.updateReelLoop(active: rodState.action == .reeling && hookPhase != .idle && hookPhase != .flying && hookPhase != .result)
-        // ADR-084 (amended): exactly one base ambience is active at a time — `ambienceLake` during
-        // gameplay, `idle` at the Main Menu/Onboarding — never both, never neither (outside
-        // `.loading`, where neither plays). Only `idle` was ever meant to stop when gameplay
-        // starts; the lake ambience continuing through gameplay is unchanged from before ADR-084.
         sounds.updateAmbienceLoop(active: screen == .playing)
         sounds.updateIdleLoop(active: screen == .mainMenu || screen == .onboarding)
-        sounds.updateReelFightLoop(active: screen == .playing && (hookPhase == .fishOnHook || hookPhase == .reeling))
+        sounds.updateReelFightLoop(active: screen == .playing && hookPhase.isFight && fishFight.hasFishOnHook)
         syncTensionBand()
+    }
+
+    private func updateFight(deltaTime: Float) {
+        if rodState.action == .reeling {
+            reelHook(deltaTime: deltaTime)
+        } else {
+            driftHookAway(deltaTime: deltaTime)
+            if practice == nil { setHookPhase(.fishOnHook) }
+        }
+        swerveHook(deltaTime: deltaTime)
+
+        let previousPhase = fishFight.rhythm?.phase
+        defer {
+            if fishFight.rhythm?.phase == .reel, previousPhase == .buffer {
+                shake = 1
+                emit(.reelMoment)
+            }
+        }
+        if let failure = fishFight.updateFight(
+            deltaTime: deltaTime,
+            isReeling: rodState.action == .reeling,
+            reelSpeed: rodState.reelSpeed,
+            hookDistance: hookDistanceFromRod(),
+            laneEdge: hookEntity.flatMap { fishLane?.edge(at: $0.position) } ?? 0
+        ) {
+            resolveFightFailure(failure)
+        }
+    }
+
+    private func swerveHook(deltaTime: Float) {
+        guard let hookEntity, let rhythm = fishFight.rhythm else {
+            fishLane = nil
+            return
+        }
+        let lane = fishLane ?? FishLane(rod: dockAnchorPosition, hook: hookEntity.position)
+        fishLane = lane
+        hookEntity.position = lane.move(hookEntity.position, sideways: rhythm.sidewaysVelocity * deltaTime)
     }
 
     private func hookDistanceFromRod() -> Float {
@@ -849,16 +655,6 @@ final class WorldViewModel: ObservableObject {
         return simd_length(controllerEntity.position - hookEntity.position)
     }
 
-    /// Steps the verlet fishing-line rope (ADR-108) each frame while the hook is in the water — point
-    /// 0 pinned to the rod's true tip end (`RodRigController.tipEndPosition`, ADR-110 — not
-    /// `tipPosition`, which sits 0.25 m short at the Tip bone's head and reads as
-    /// anchored partway down the rod toward the handle/camera side rather than at its actual end),
-    /// the far end pinned to the hook. ADR-109: the rope is shown *only* once the hook has splashed
-    /// down (`.hookInWater` and the fight phases), not during the cast arc (`.flying`) — the line
-    /// whipping around to chase a fast projectile read badly, and the request was to only display it
-    /// once in the water. During the catch cutscene it runs from the hook up out of view, carrying the
-    /// fish. Hidden otherwise (idle, flying, result). While shown, the hook is
-    /// also leaned toward the rod so it reads as floating under line tension rather than lying flat.
     private func updateFishingRope(deltaTime: Float) {
         guard let fishingRope, let tip = rodRig?.tipEndPosition, let hookEntity else { return }
         let knot = hookEntity.convert(position: [0, bobberTop, 0], to: nil)
@@ -875,7 +671,7 @@ final class WorldViewModel: ObservableObject {
         }
 
         let inWater = hookEntity.isEnabled
-            && (hookPhase == .hookInWater || hookPhase == .fishOnHook || hookPhase == .reeling)
+            && (hookPhase == .hookInWater || hookPhase.isFight)
 
         guard inWater else {
             fishingRope.setHidden(true)
@@ -893,11 +689,6 @@ final class WorldViewModel: ObservableObject {
         leanHookTowardRod(tip: tip, hook: hook)
 
         #if DEBUG
-        // ADR-112/113 investigation: throttled (~1x/sec) live print of exactly what the rope
-        // receives each frame while in the water, PLUS what the rope's own internal state holds
-        // right after `update()` — if `ropeFirst`/`ropeLast` disagree with `tipEndPosition`/`hook`,
-        // the bug is inside `FishingLineRope` itself; if they agree but the rendered rope still
-        // looks wrong on screen, the bug is downstream (per-segment entity transforms or rendering).
         debugRopeLogTimer += deltaTime
         if debugRopeLogTimer >= 1.0 {
             debugRopeLogTimer = 0
@@ -911,27 +702,17 @@ final class WorldViewModel: ObservableObject {
     private var debugRopeLogTimer: Float = 0
     #endif
 
-    /// Tilts the bobber (ADR-109) so its up-axis leans toward the rod tip, reading as a float being
-    /// pulled by line tension rather than sitting flat on the water. The lean is a fixed modest angle
-    /// toward the rod's horizontal direction; the visible cue is the bobber's antenna (see the hook's
-    /// construction in `makeSceneEntity`), since a bare float sphere shows no tilt.
     private func leanHookTowardRod(tip: SIMD3<Float>, hook: SIMD3<Float>) {
         guard let hookEntity else { return }
         let toTip = tip - hook
         let horizontal = SIMD3<Float>(toTip.x, 0, toTip.z)
         guard simd_length(horizontal) > 1e-4 else { return }
 
-        // `targetUp` leans ~20° (tan ≈ 0.36) from world-up toward the rod — always close to up, so
-        // `simd_quatf(from:to:)` is safe here (never near the antiparallel pole that ADR-107 avoids).
         let leanDirection = simd_normalize(horizontal)
         let targetUp = simd_normalize(SIMD3<Float>(0, 1, 0) + leanDirection * 0.36)
         hookEntity.orientation = simd_quatf(from: [0, 1, 0], to: targetUp)
     }
 
-    /// Sends a `FishingEvent` to Rod whenever the fight's tension band changes (ADR-039), so Rod
-    /// can pulse continuously at the right rhythm without World streaming raw tension. Cleared
-    /// without sending when the fight ends — the fight-ending events (`fishEscaped`/`catchFish`/
-    /// `lineBreak`) already stop Rod's fight haptics on their own.
     private func syncTensionBand() {
         let band = fishFight.tensionBand
         guard band != lastSentTensionBand else { return }
@@ -946,13 +727,11 @@ final class WorldViewModel: ObservableObject {
         emit(event)
     }
 
-    /// Both failures now reset the hook to `.idle` (a fresh cast is required) instead of
-    /// `.escaped` staying `.hookInWater` — requested directly: "kalo tension kerendahan (slack),
-    /// reset langsung bobber ke posisi awal (alias ga hookInWater lagi)." A slack-tension escape
-    /// and a distance-spooled escape (ADR-039) both report as `.escaped`; both get the same
-    /// treatment, since in either case the line/hook is no longer somewhere fishing can sensibly
-    /// continue from without recasting.
     private func resolveFightFailure(_ failure: FishFightController.FightFailure) {
+        guard practice == nil else {
+            endPracticeRound(failure == .lineBreak ? .snapped : .escaped)
+            return
+        }
         switch failure {
         case .escaped:
             hookEntity?.isEnabled = false
@@ -963,26 +742,11 @@ final class WorldViewModel: ObservableObject {
             setHookPhase(.idle)
             emit(.lineBreak)
         }
-        // ADR-135: a failed fight during the tutorial loops back to `.startCast` — "kalo gagal ya
-        // balik lagi ke tutorial_2_start_cast" — instead of leaving `.reelFight`'s artwork up with
-        // nothing left to do; the player just casts and fights again.
         if isShowingTutorial, currentTutorialStep == .reelFight {
             advanceTutorial(to: .startCast)
         }
     }
 
-    /// Called right when a fish bites. If the player was already reeling in
-    /// during the search phase, the hook may already be within reeling's
-    /// catch-distance threshold — without this, the very next `reelHook`
-    /// call in the same tick would resolve an instant catch, so `hasFishOnHook`
-    /// flips true then false before SwiftUI ever renders a frame and the
-    /// tension meter never visibly appears. Pushes the hook back out to
-    /// `fishFight.minimumFightDistance` so a real fight always happens.
-    /// Floats the hook while it's searching (see the doc comments on `idleBobAmplitude`/
-    /// `interestDipAmplitude` for what each layer represents). Only runs while `.hookInWater` and
-    /// not being actively reeled in — `reelHook` and the fight mechanics own the hook's vertical
-    /// position the instant either of those takes over, and this would otherwise fight with them
-    /// over `hookEntity.position.y` on the same tick.
     private func updateBobberFloat(deltaTime: Float) {
         guard let hookEntity else { return }
         bobberBobPhase += deltaTime
@@ -992,13 +756,9 @@ final class WorldViewModel: ObservableObject {
             ? -abs(sin(bobberBobPhase * interestDipFrequency * 2 * .pi)) * interestDipAmplitude
             : 0
 
-        // ADR-109: `bobberFloatHeight` lifts the float so it rides *on* the surface (antenna above
-        // the waterline) rather than sitting centred in the plane, half-submerged.
         hookEntity.position.y = waterHeight + bobberFloatHeight + idleBob + interestDip
     }
 
-    /// How far above `waterHeight` the bobber's center floats at rest (ADR-109), so it sits on the
-    /// surface with its antenna clear of the water rather than half-sunk in the plane.
     private let bobberFloatHeight: Float = 0.04
 
     private func ensureFightDistance() {
@@ -1023,11 +783,6 @@ final class WorldViewModel: ObservableObject {
         )
         let horizontalDistance = simd_length(horizontalOffset)
 
-        // Below `hookLiftDistance` the hook may already be lifted partway toward
-        // `hookLiftTargetPosition` (see `reelHook`) — let it drift away in full 3D so an escaping
-        // fish pulls it back down toward the water as it retreats. Otherwise stay pinned at
-        // `waterHeight` and drift horizontally only, so an ignored fish drags the hook further out
-        // across the water, not underneath it.
         if horizontalDistance <= hookLiftDistance {
             let directionToTarget = hookLiftTargetPosition - hookEntity.position
             guard simd_length(directionToTarget) > 0.0001 else { return }
@@ -1039,18 +794,11 @@ final class WorldViewModel: ObservableObject {
         }
     }
 
-    /// Per ADR-018/ADR-019 and the calibration contract in `AGENTS.md`: the rod root stays at a
-    /// fixed camera-relative offset (`dockAnchorPosition`) — Nearby Interaction distance/direction
-    /// must never move it, only the hook receives cast trajectory.
-    ///
-    /// The rod turns and tilts exactly as far as the phone did (`RodState.orientation`), on top of
-    /// a fixed `rodRestPitch`. ADR-079 had dropped tilt because the rod spun along while the player
-    /// rolled the phone to reel, but that also hid every pull back and flick. `RodPoseTracker`
-    /// leaves rolling out of the orientation, so tilt can be shown again.
+    /// The rod root never moves; only its rotation follows the phone.
     private func updateRodPose(deltaTime: Float) {
         guard let controllerEntity else { return }
 
-        // Rod sends fewer states per second than World draws frames; easing hides the steps.
+        // Rod sends fewer states than World draws frames.
         let blend = 1 - exp(-rodFollowRate * deltaTime)
         displayedRodHeading += (Float(rodState.orientation.heading) - displayedRodHeading) * blend
         displayedRodTilt += (Float(rodState.orientation.tilt) - displayedRodTilt) * blend
@@ -1066,14 +814,8 @@ final class WorldViewModel: ObservableObject {
         return simd_quatf(angle: heading, axis: [0, 1, 0]) * simd_quatf(angle: elevation, axis: [1, 0, 0])
     }
 
-    /// Fixed pitch (radians, about the rod's local right axis) giving the rod its diagonal
-    /// "tip-raised" angle at the calibrated idle pose instead of lying flat horizontal (ADR-079
-    /// follow-up). A static art-direction offset; positive raises the tip.
     private let rodRestPitch: Float = .pi / 6
-    /// Keeps the tip out of the dock at one end, and at the other stops an over-the-shoulder pull
-    /// back before the rod sweeps through the camera.
     private let rodElevationRange: ClosedRange<Float> = (-15 * .pi / 180)...(110 * .pi / 180)
-    /// 1/seconds: the rod covers most of the way to the phone's pose in about 1/30 s.
     private let rodFollowRate: Float = 30
     private var displayedRodHeading: Float = 0
     private var displayedRodTilt: Float = 0
@@ -1083,7 +825,7 @@ final class WorldViewModel: ObservableObject {
         case .idle: return 0
         case .flying: return 0.9
         case .hookInWater: return 0.3
-        case .fishOnHook, .reeling: return 0.8
+        case .fishOnHook, .reeling, .practice: return 0.8
         case .result: return 0
         }
     }
@@ -1094,17 +836,13 @@ final class WorldViewModel: ObservableObject {
             let hookEntity,
             rodRig?.tipPosition != nil
         else {
-            // A valid cast reaching this point with the scene not fully set up would otherwise
-            // fail with zero signal — mirrors the decode-failure/dropped-message logging
-            // philosophy elsewhere in the transport layer (ADR-062/063).
             #if DEBUG
             print("[CAST] launchHook rejected: scene not ready (controllerEntity=\(self.controllerEntity != nil) hookEntity=\(self.hookEntity != nil) tip=\(self.rodRig?.tipPosition != nil))")
             #endif
             return
         }
 
-        // Launched from where the tip rests, not wherever the flick has it this instant: cast
-        // distances are tuned for that height.
+        // Not from the flicked tip: cast distances assume the resting height.
         let heading = Float(rodState.orientation.heading)
         let swungOrientation = controllerEntity.orientation
         controllerEntity.orientation = rodRotation(heading: heading, tilt: 0)
@@ -1114,28 +852,17 @@ final class WorldViewModel: ObservableObject {
 
         hookEntity.isEnabled = true
         hookEntity.position = tipPosition
-        hookEntity.scale = SIMD3<Float>(repeating: 1)  // ADR-075: undo any catch-cutscene scaling
-        hookEntity.orientation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)  // ADR-109: upright while flying; leans only once in water
+        hookEntity.scale = SIMD3<Float>(repeating: 1)
+        hookEntity.orientation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         castLaunchPosition = tipPosition
         let angle = solution.launchAngle
 
-        // Cast direction follows wherever the rod is actually pointing (ADR-080): the same heading
-        // that turns the visible rod, so "rod points left" and "hook flies left" can't disagree.
         let clampedYawAngle = max(-castConeHalfAngle, min(castConeHalfAngle, heading))
         let horizontal = SIMD3<Float>(-sin(clampedYawAngle), 0, -cos(clampedYawAngle))
 
-        // Captured pre-clamp: `debugCastLandingCoordinate` alone can't distinguish "just past the
-        // cone edge" from "wildly off" once clamped, since both land at the same clamped boundary.
         debugRawAimDegrees = heading * 180 / .pi
         debugCorrectedAimDegrees = clampedYawAngle * 180 / .pi
 
-        // ADR-116: speed at this power is linearly interpolated between `minPowerSpeed`/
-        // `maxPowerSpeed`, which are themselves derived from `minCastDistance`/`maxCastDistance`
-        // (ADR-115) — so the whole floor-to-ceiling curve now falls directly out of those two
-        // distances rather than a hand-tuned multiplier pair. Historical note: the shape this
-        // curve replaced (a `1.4...2.0` multiplier range, ADR-066) was chosen so a short/green
-        // cast couldn't land inside the dock's own footprint (measured Z extent to -4.5, ADR-043)
-        // — "nembus pier kebawah" — `minCastDistance = 3.0` preserves that same safety margin.
         let speed = castLaunchSpeed(forPower: solution.power)
         hookVelocity = horizontal * (cos(angle) * speed)
             + SIMD3<Float>(0, sin(angle) * speed, 0)
@@ -1157,9 +884,6 @@ final class WorldViewModel: ObservableObject {
         let launchPoint = SIMD3<Float>(castLaunchPosition.x, 0, castLaunchPosition.z)
         let castDistance = simd_distance(landingPoint, launchPoint)
 
-        // Debug pair: same origin, same distance, only the direction differs — so any left/right
-        // deviation between the two numbers is purely angular, not confounded by how far this
-        // particular cast happened to travel.
         debugCastLandingCoordinate = landingPoint
         debugPlayerFacingCoordinate = launchPoint + SIMD3<Float>(0, 0, -1) * castDistance
 
@@ -1180,30 +904,18 @@ final class WorldViewModel: ObservableObject {
         )
         let horizontalDistance = simd_length(horizontalOffset)
 
-        // Within `hookLiftDistance`, land the catch/empty-retrieve immediately (ADR-061) instead of
-        // continuing a slow scripted climb toward `hookLiftTargetPosition` first — that climb (at
-        // `dockLiftSpeed`, gated behind a further `distance3D > 0.15` closeness check) left the hook
-        // visibly hanging/drifting in the air for a beat before landing, reading as the hook
-        // "floating" rather than being decisively hauled in. A caught fish is lifted from right here by
-        // the catch cutscene; an empty line simply disappears. Farther out, stay pinned at `waterHeight` and move horizontally only, so reeling
-        // in still reads as the bobber sliding along the water toward the dock before this point.
-        if horizontalDistance <= hookLiftDistance {
+        // Close enough: land now.
+        if horizontalDistance <= hookLiftDistance, practice != nil {
+            endPracticeRound(.landed)
+            return
+        } else if horizontalDistance <= hookLiftDistance {
             let caughtFish = fishFight.hasFishOnHook
             if caughtFish {
-                // ADR-045: keep the hook enabled and start the catch cutscene instead of
-                // disabling it outright — `beginCatchCutscene` takes over its position from here.
-                // `reelFight` (ADR-065 revision) fades out on its own the moment `hookPhase` next
-                // leaves `.fishOnHook`/`.reeling` — no explicit stop needed here.
                 fishFight.resolveCatch()
                 beginCatchCutscene(from: hookEntity.position)
                 emit(.catchFish)
                 if fishFight.lastCatchResult?.speciesID == MachineCatch.species.id { sounds.machineCaught() }
-                // ADR-128: Rod has no direct access to `FishRecordStore` — resync the full caught
-                // set (not just this one new ID) so a dropped send can't permanently desync Rod's
-                // local copy from World's.
                 Task { await send(.caughtSpecies(fishFight.caughtSpeciesIDs)) }
-                // ADR-135: tutorial_6_end only shows on an actual successful catch — "tutorial_6_end
-                // hanya muncul ketika berhasil caught fish."
                 if isShowingTutorial, currentTutorialStep == .reelFight {
                     advanceTutorial(to: .end)
                 }
@@ -1213,24 +925,8 @@ final class WorldViewModel: ObservableObject {
             setHookPhase(caughtFish ? .result : .idle)
             return
         } else {
-            // Tug-of-war (ADR-039): the hooked fish's pull speed is subtracted from the player's reel
-            // speed, so a strong fish gains line even while the player is actively (but weakly)
-            // reeling — net-negative speed moves the hook AWAY. Combined with the distance-escape
-            // check in `updateFight`, weak reeling against a strong fish is now a losing strategy
-            // rather than a slow guaranteed win. Only applies outside the lift zone — inside it, the
-            // catch resolves immediately instead of continuing this tug-of-war math (see above).
-            //
-            // Tension-scaled risk/reward (ADR-039 retune): while a fish is actually hooked, the
-            // per-unit pull speed comes from `fishFight.reelPullSpeed` instead of the flat
-            // `reelSpeed` constant — reeling near the tension bar's red/danger zone pulls in faster
-            // than reeling in the safe zone, rewarding a player willing to hold tension there. Empty
-            // retrieves (no fish on hook) keep the flat `reelSpeed` constant unchanged — there's no
-            // tension to manage, so the reward curve doesn't apply. The floor briefly dropped to a
-            // flat `0.1` when `reelPullSpeed`'s own scale was tiny (0.5-1.0) — restored to
-            // `0.39375` (matching this scale's own ~11.7% ratio, same as before) now that
-            // `reelPullSpeedSafe`/`reelPullSpeedDanger` are back in the 3.375-5.0 range.
             let pullSpeedPerUnit = fishFight.hasFishOnHook ? fishFight.reelPullSpeed : reelSpeed
-            let playerSpeed = max(0.39375, rodState.reelSpeed * pullSpeedPerUnit)
+            let playerSpeed = max(fishFight.rhythm == nil ? 0.39375 : 0, rodState.reelSpeed * pullSpeedPerUnit)
             let netSpeed = playerSpeed - fishFight.fishPullSpeed
             let step = netSpeed * deltaTime
 
@@ -1243,25 +939,17 @@ final class WorldViewModel: ObservableObject {
             hookEntity.position.y = waterHeight
         }
 
-        // Only a hooked fish makes this a "fight" reel. Retrieving an empty
-        // line during `.hookInWater` must stay `.hookInWater` — otherwise
-        // `.reeling` here trips the `.fishOnHook`/`.reeling` tick case, whose
-        // not-reeling branch unconditionally sets `.fishOnHook` next tick.
-        if fishFight.hasFishOnHook {
+        // Reeling an empty line stays `.hookInWater`.
+        if fishFight.hasFishOnHook, practice == nil {
             setHookPhase(.reeling)
         }
     }
 
-    /// Starts the catch cutscene (ADR-045): the line lifts the fish out of the water where it was
-    /// reeled in, under a "CATCH!" title. `hookPhase` becomes `.result` right after this, so casting
-    /// and reeling are locked for the whole cutscene.
     private func beginCatchCutscene(from position: SIMD3<Float>) {
         guard let result = fishFight.lastCatchResult else { return }
         hookedFish.beginLift(speciesID: result.speciesID, lengthInCentimetres: result.length, from: position)
         wildlife.startle()
         isShowingCatchCutscene = true
-        // ADR-122: mutes ambience/reel-fight for the whole cutscene window, not just this one
-        // frame — `emit(.catchFish)` right after this call only plays the two catch one-shots.
         sounds.catchCutsceneBegan()
     }
 
@@ -1274,7 +962,6 @@ final class WorldViewModel: ObservableObject {
         sounds.catchCutsceneEnded()
     }
 
-    /// Shows the fish behind the bobber while it's on the hook, and lets the bobber move the water.
     private func updateHookedFish(deltaTime: Float) {
         defer {
             hookedFish.water.update(deltaTime: deltaTime)
@@ -1283,14 +970,15 @@ final class WorldViewModel: ObservableObject {
         guard let hookEntity, hookEntity.isEnabled else { return }
 
         switch hookPhase {
-        case .fishOnHook, .reeling:
+        case .fishOnHook, .reeling, .practice:
             guard let catchInProgress = fishFight.catchInProgress else { return }
             hookedFish.tow(
                 speciesID: catchInProgress.speciesID,
                 lengthInCentimetres: catchInProgress.length,
                 behind: hookEntity.position,
                 towards: dockAnchorPosition,
-                struggle: fishFight.lineTension,
+                struggle: fishFight.rhythm.map { $0.phase == .buffer ? 1 : 0.4 } ?? fishFight.lineTension,
+                turn: fishFight.rhythm?.turn ?? 0,
                 deltaTime: deltaTime
             )
         case .hookInWater:
@@ -1307,24 +995,35 @@ final class WorldViewModel: ObservableObject {
     }
 
     private var lastBobberHeight: Float = 0
+    private var followedHookX: Float = 0
+    /// 1 when a reel moment begins, falling to 0.
+    private var shake: Float = 0
+    private var shakeTime: Float = 0
+    private var fishLane: FishLane?
     private var presenterKeys: SecretKeys?
+    #if DEBUG
+    private var speciesKeys: [SecretKeys] = []
+    #endif
 
     private func handle(_ message: NetworkMessage) {
         switch message {
         case let .state(state):
             handleState(state)
         case .fishingEvent(.fightFlick):
-            // ADR-089: Rod reports this on every forward flick while a fish is hooked — no spawn
-            // timer/reaction window to gate it anymore. A no-op outside a fight, per
-            // `FishFightController.handleFightFlick()`'s own guard.
             fishFight.handleFightFlick()
+        case .fishingEvent(.practiceRequested):
+            if !isShowingTutorial { beginPractice() }
+        case .fishingEvent(.practiceFinished):
+            finishPractice()
+        case .fishingEvent(.fishLogOpened):
+            isShowingFishLog = true
+        case .fishingEvent(.fishLogClosed):
+            isShowingFishLog = false
         case .fishingEvent(.hookSet):
-            // ADR-088: Rod reported a forward flick during an active bite window. A no-op if no
-            // window is currently open, per `handleHookSetFlick()`'s own guard — mirrors the
-            // `.fightFlick` handling above exactly.
             if fishFight.handleHookSetFlick() {
                 setHookPhase(.fishOnHook)
                 ensureFightDistance()
+                fishLane = nil
                 emit(.fishBite)
             }
         default:
@@ -1341,34 +1040,18 @@ final class WorldViewModel: ObservableObject {
         if let solution = state.castSolution, state.action == .casting {
             pendingCastSolution = solution
         }
-        // ADR-061: an armed cast (the player pressed "Start Casting" on Rod) dismisses a showing
-        // result screen on its own, standing in for the removed World-side "Continue Fishing"
-        // button — `continueFishing()`'s own `hookPhase == .result` guard makes this a no-op once
-        // already dismissed, so no extra bookkeeping is needed to fire this only once.
         if state.isCastingArmed {
             continueFishing()
         }
         connectionState = .streaming
 
-        // Rod owns the session start/end boundary (ADR-038) — World's own screen just follows
-        // `isFishing`'s edges instead of a World-side button.
         if state.isFishing, !wasFishing {
             screen = .playing
-            // ADR-117: only auto-show once per progression cycle, not on every "Start Fishing" —
-            // "setiap end fishing -> start fishing, selalu berulang" was the exact complaint.
-            if !Self.hasSeenTutorial {
-                isShowingTutorial = true
-                tutorialStepIndex = 0
-                sendTutorialState()
-            }
+            if Self.hasPractised { beginTutorialIfNeeded() } else { beginPractice() }
         } else if !state.isFishing, wasFishing {
             returnToMenu()
         }
 
-        // ADR-134: step `.intro` is the only step still driven by Rod's own buttons — both "Next"
-        // and "Skip Intro" advance it the same way (there's nothing within the intro text itself
-        // to skip past separately), landing on `.startCast`. Every later step advances from a real
-        // gameplay event instead (below), so these two edges are ignored outside `.intro`.
         if isShowingTutorial, currentTutorialStep == .intro {
             if state.tutorialAdvanceRequested, !wasTutorialAdvanceRequested {
                 advanceTutorial(to: .startCast)
@@ -1378,35 +1061,19 @@ final class WorldViewModel: ObservableObject {
             }
         }
 
-        // ADR-134: step `.startCast` auto-advances the instant the player arms a cast on Rod
-        // ("tunggu user press 'start casting' di Rod").
         if isShowingTutorial, currentTutorialStep == .startCast, state.isCastingArmed, !wasCastingArmed {
             advanceTutorial(to: .cast)
         }
 
-        // ADR-134: step `.cast` — the moment a full valid cast resolves (`pendingCastSolution` set
-        // above), advance straight to `.waitForBite` with no pause/freeze — casting proceeds live
-        // exactly as it would outside the tutorial ("langsung cast aja, gausah ada pause menu
-        // itu"); `tick(deltaTime:)`'s own `.idle` branch launches the hook on the very next frame.
         if isShowingTutorial, currentTutorialStep == .cast, pendingCastSolution != nil {
             advanceTutorial(to: .waitForBite)
         }
 
-        // ADR-135: step `.reelFight` no longer advances on reel motion at all — the fight just
-        // plays out normally while its artwork stays up; `.end` only shows on an actual catch
-        // (the tutorial hook right after `emit(.catchFish)` above), and a failed fight loops back
-        // to `.startCast` (the tutorial hook inside `resolveFightFailure(_:)`) instead.
-
-        // ADR-134: step `.end` — pressing "Start Casting" again (same edge `.startCast` gates,
-        // just a different current step) finishes the tutorial for good, mirroring how ending
-        // fishing here does the same via `returnToMenu()` above.
         if isShowingTutorial, currentTutorialStep == .end, state.isCastingArmed, !wasCastingArmed {
             dismissTutorial()
         }
     }
 
-    /// Single funnel for every World-emitted `FishingEvent` — plays its sound and transmits it to
-    /// Rod together, so sound and transport can never drift apart (ADR-040).
     private func emit(_ event: FishingEvent) {
         sounds.handle(event)
         Task { await send(.fishingEvent(event)) }

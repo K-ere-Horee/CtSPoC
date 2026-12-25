@@ -1,7 +1,6 @@
 //
 //  ContentView.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
@@ -46,9 +45,6 @@ struct ContentView: View {
                 )
             }
 
-            // ADR-064: recalibration is now possible mid-session (any tick `hookPhase == .idle`),
-            // not only from the Main Menu before the first "Start Fishing" — this overlay covers
-            // that case with the same live guidance `MainMenuView` shows for the first pass.
             if viewModel.screen == .playing, viewModel.hookPhase == .idle,
                 viewModel.rodState.calibrationStep != .complete {
                 recalibrationOverlay
@@ -66,13 +62,19 @@ struct ContentView: View {
                 )
             }
 
+            if viewModel.isShowingFishLog, viewModel.screen == .playing || viewModel.screen == .mainMenu,
+                !viewModel.isShowingCatchCutscene {
+                FishLogView(
+                    entries: speciesProgressEntries,
+                    level: fishFight.level,
+                    lastCatch: fishFight.lastCatchResult
+                )
+                .transition(.opacity)
+            }
         }
+        .animation(.easeOut(duration: 0.2), value: viewModel.isShowingFishLog)
     }
 
-    /// Scrim + centered card — the player deliberately
-    /// chose to recalibrate mid-session, so a focused overlay avoids any ambiguity about game
-    /// state during the walkthrough (casting/reeling are already impossible while `hookPhase ==
-    /// .idle` requires no fish/hook in flight to begin with).
     private var recalibrationOverlay: some View {
         ZStack {
             Color.black.opacity(0.55)
@@ -83,9 +85,6 @@ struct ContentView: View {
         }
     }
 
-    // ADR-096: the game scene now fills the entire window (no separate HUD bar below it); every
-    // HUD element floats as an overlay on top instead. `GeometryReader` supplies screen size so
-    // the cast meter can be sized relative to it (~40% width) rather than a fixed constant.
     private var content: some View {
         GeometryReader { geometry in
             ZStack {
@@ -98,40 +97,24 @@ struct ContentView: View {
                 }
                 .ignoresSafeArea()
 
+                ReelMomentView(strength: Double(fishFight.rhythm?.reelCue ?? 0))
+
                 Group {
-                    // ADR-105: fps/connection readout moved from top-leading to bottom-leading and
-                    // restyled onto the same dark-card + white-border language as the rest of the HUD.
                     VStack(alignment: .leading) {
                         Spacer()
                         statusBox
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
-
-                    // ADR-100: last-catch stats, floating top-trailing — mirrors `fpsIndicator`'s
-                    // top-leading placement, kept visible outside the catch-cutscene fade below since
-                    // it's a persistent readout rather than routine in-fight HUD.
-                    VStack(alignment: .trailing) {
-                        LastCatchStatBoxView(result: fishFight.lastCatchResult)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding()
-
-                    // ADR-119: species-progress "fish log," floating top-leading — the top-leading
-                    // corner has been free since ADR-105 moved the fps/connection card to
-                    // bottom-leading. Kept visible outside the catch-cutscene fade below, same
-                    // persistent-readout reasoning as `LastCatchStatBoxView`.
-                    VStack(alignment: .leading) {
-                        SpeciesProgressView(entries: speciesProgressEntries)
-                        Spacer()
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
                 }
-                // The result shows the same numbers, larger, and shares the left edge with the fish log.
-                .opacity(viewModel.hookPhase == .result ? 0 : 1)
+                .opacity(viewModel.hookPhase == .result || viewModel.hookPhase == .practice ? 0 : 1)
                 .animation(.easeOut(duration: 0.2), value: viewModel.hookPhase)
+
+                if let practice = viewModel.practice {
+                    ReelPracticeView(practice: practice)
+                        .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
 
                 // MARK: - Debug purpose only. Can ignore
                 /*
@@ -162,27 +145,9 @@ struct ContentView: View {
                 }
                 */
 
-                // Hidden during the catch cutscene (ADR-048) so the routine gameplay HUD doesn't
-                // compete with the dramatic "CATCH!" moment — the RealityView/fps+connection
-                // overlay above stays visible, only this HUD fades.
                 Group {
-                    // Top-center, shrunk to ~40% screen width / 80% original height, with
-                    // padding off the top edge so it reads as floating rather than pinned.
-                    // ADR-097: `LineTensionView` shares this exact slot — the two are mutually
-                    // exclusive in time (charging vs. fighting), so stacking both here reads as
-                    // one continuous meter rather than two HUD elements.
-                    // ADR-104: extra top padding so the meter stack doesn't sit flush against the
-                    // top edge ("biar ga terlalu nempel ke atas"). ADR-119: `FishCounterBadgeView`
-                    // (the old tier-based "1/5" badge) no longer lives here — replaced by
-                    // `SpeciesProgressView`, floating top-leading instead.
-                    // ADR-135: `TutorialView` mounts as this same VStack's first element while
-                    // showing — "cast meter dan line tension harus dibawah tutorial asset" — so it
-                    // stacks directly above `CastMeterView`/`LineTensionView` instead of floating as
-                    // an independent overlay. Removing it (once `isShowingTutorial` goes false)
-                    // needs no separate "restore position" step — the two meters are simply back to
-                    // being this VStack's first elements on their own.
                     VStack {
-                        if viewModel.screen == .playing, viewModel.isShowingTutorial {
+                        if viewModel.screen == .playing, viewModel.isShowingTutorial, fishFight.rhythm?.phase != .buffer {
                             TutorialView(stepIndex: viewModel.tutorialStepIndex)
                         }
 
@@ -198,26 +163,27 @@ struct ContentView: View {
                         .opacity(viewModel.hookPhase == .result ? 0 : 1)
 
                         LineTensionView(
-                            isFighting: fishFight.hasFishOnHook,
+                            isFighting: fishFight.hasFishOnHook && fishFight.rhythm?.phase != .buffer,
                             tension: fishFight.lineTension
                         )
                         .frame(width: geometry.size.width * 0.4)
                         .padding(.top, 24)
 
+                        if let practice = viewModel.practice {
+                            ReelPracticeOutcomeView(practice: practice)
+                        }
+
                         Spacer()
                     }
                     .padding(.top, 32)
                     .frame(maxWidth: .infinity)
+                    .animation(.spring(duration: 0.35, bounce: 0.4), value: fishFight.rhythm?.phase)
 
-                    // ADR-103: bite-window "flick to hook" QTE prompt — center screen, since it
-                    // needs to command full attention the instant a fish bites.
                     BiteAlertView(
                         isActive: fishFight.isBiteWindowActive,
                         progress: fishFight.biteWindowProgress
                     )
 
-                    // The rest of the HUD keeps roughly its old bottom-of-screen position, now
-                    // floating over the fullscreen scene instead of living below it.
                     if let lastError = viewModel.lastError {
                         VStack {
                             Spacer()
@@ -243,10 +209,6 @@ struct ContentView: View {
 
     private static let panelColor = Color(red: 0.16, green: 0.12, blue: 0.09)
 
-    /// ADR-119: recomputed every render (cheap — 8 entries) rather than cached/`@Published`, so it
-    /// always reflects `fishFight`'s latest state without needing its own change-tracking; any
-    /// `@Published` change on `fishFight` (e.g. `caughtCount` incrementing) already triggers a
-    /// re-render here via the `@ObservedObject`, so this piggybacks on that for free.
     private var speciesProgressEntries: [SpeciesProgressEntry] {
         FishCatalog.all.map { species in
             SpeciesProgressEntry(
@@ -254,7 +216,9 @@ struct ContentView: View {
                 name: species.name,
                 tier: species.tier,
                 caught: fishFight.catchCount(forSpeciesID: species.id),
-                target: species.catchTarget
+                target: species.catchTarget,
+                bestWeight: fishFight.bestWeight(forSpeciesID: species.id),
+                isUnlocked: fishFight.isUnlocked(species.tier)
             )
         }
     }
