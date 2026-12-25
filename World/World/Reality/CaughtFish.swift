@@ -6,14 +6,10 @@
 import RealityKit
 import simd
 
-/// A fish held by its mouth: place the mouth and the body follows, however hard the clip thrashes.
-///
-/// The assets don't share an origin (some start at the snout, others mid-body) or even a head
-/// direction, so everything is measured from the skeleton and mesh instead of configured per species.
+/// Measured from each mesh: the assets share no origin or head direction.
 @MainActor
 final class CaughtFish: Catchable {
     let entity: Entity
-    /// Mouth to tail tip in the asset's own units, before `scale`.
     let authoredLength: Float
 
     private let model: ModelEntity
@@ -25,16 +21,14 @@ final class CaughtFish: Catchable {
     private let mouthInHead: SIMD4<Float>
     private let modelToFish: simd_float4x4
     private let restTransforms: [Transform]
-    /// Joints from behind the head to the tail, each with its parent's rotation at rest.
     private let spine: [(joint: Int, parentRotation: simd_quatf)]
     private let restAxis: SIMD3<Float>
-    /// Tail-to-mouth direction, smoothed so the body hangs straight on average while it thrashes.
     private var bodyAxis: SIMD3<Float>
     private var motion = CatchMotion.thrashing
     private var phase: Float = 0
     private var speed: Float = 1
 
-    /// Every asset is exported with its back along +Z.
+    /// Every asset's back is along +Z.
     private static let dorsal: SIMD3<Float> = [0, 0, 1]
 
     init?(entity: Entity) {
@@ -70,7 +64,7 @@ final class CaughtFish: Catchable {
         let axis = simd_normalize(headPoints.reduce(.zero, +) / Float(headPoints.count) - tailPosition)
         let mouth = Self.mouth(in: headPoints, along: axis)
         mouthInHead = rest[head].inverse * SIMD4(mouth, 1)
-        // Percentiles, because a few stray vertices of the sailfish follow a joint far from its body.
+        // Percentiles: the sailfish has stray vertices.
         let along = skin.map { simd_dot($0.position - mouth, axis) }.sorted()
         authoredLength = -along[along.count / 50]
         let restAxis = simd_normalize(mouth - tailPosition)
@@ -105,8 +99,6 @@ final class CaughtFish: Catchable {
         entity.isEnabled = false
     }
 
-    /// A wave running down the spine, growing towards the tail. Also stands in for the thrashing of
-    /// the one asset whose clip was exported without any movement.
     private func bendSpine(deltaTime: Float) {
         guard playback == nil else { return }
         phase += deltaTime * speed * 11
@@ -155,7 +147,6 @@ final class CaughtFish: Catchable {
         return nil
     }
 
-    /// The joint itself and everything above it, nearest first.
     private static func ancestors(of joint: Int, parents: [Int?]) -> [Int] {
         [joint] + (parents[joint].map { ancestors(of: $0, parents: parents) } ?? [])
     }
@@ -170,7 +161,6 @@ final class CaughtFish: Catchable {
         return matrix
     }
 
-    /// Mesh points in the rest pose, each following the joint that moves it most.
     private static func restPoints(of model: ModelEntity, joints: [simd_float4x4]) -> [(position: SIMD3<Float>, joint: Int)] {
         guard let contents = model.model?.mesh.contents, let skeleton = contents.skeletons.first(where: { _ in true }) else { return [] }
         let bind = zip(joints, skeleton.joints).map { $0 * $1.inverseBindPoseMatrix }
@@ -191,8 +181,7 @@ final class CaughtFish: Catchable {
         return points
     }
 
-    /// Centre of the last slice of the head that is still as thick as a mouth. On a marlin that
-    /// skips the bill, which is thin all the way to its tip.
+    /// Skips a marlin's bill.
     private static func mouth(in head: [SIMD3<Float>], along axis: SIMD3<Float>) -> SIMD3<Float> {
         let distances = head.map { simd_dot($0, axis) }
         guard let front = distances.max(), let back = distances.min(), front > back else { return head[0] }

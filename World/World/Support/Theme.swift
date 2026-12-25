@@ -2,17 +2,10 @@
 //  Theme.swift
 //  World
 //
-//  Shared color and font (Fredoka) tokens for `CreditsView`/`TutorialView` (ADR-087). Originally
-//  written for a competing Main Menu/Loading design (`feat/ui-slice`) that wasn't adopted — see
-//  `CHECKPOINT.md`'s "Merge PR #7 (feat/ui-slice) into main" entry — trimmed on port to only the
-//  tokens `CreditsView`/`TutorialView` actually reference; the dropped `overlay`/`menuButton*`
-//  tokens existed solely for that unshipped design.
-//
 
 import SwiftUI
 
 extension Color {
-    /// Hex initializer supporting "RRGGBB" or "AARRGGBB" (with or without a leading "#").
     init(hex: String) {
         var hexString = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         hexString = hexString.replacingOccurrences(of: "#", with: "")
@@ -38,18 +31,13 @@ extension Color {
     }
 }
 
-/// Shared design tokens for `CreditsView`/`TutorialView`.
 enum Theme {
-    /// Button fill.
     static let buttonFill = Color(hex: "342B21")
-    /// Button label color.
     static let buttonLabel = Color(hex: "EBE2D8")
-    /// Drop-shadow color behind button labels.
     static let buttonLabelShadow = Color(hex: "574420")
 }
 
 extension Font {
-    /// Fredoka, registered via `UIAppFonts` in Info.plist (Fonts/Fredoka-Regular.ttf, Fredoka-Bold.ttf).
     static func fredoka(_ size: CGFloat) -> Font {
         .custom("Fredoka-Regular", size: size)
     }
@@ -59,8 +47,6 @@ extension Font {
     }
 }
 
-/// A text label with a solid offset shadow copy behind it, matching the game's
-/// embossed button-label look (e.g. `EBE2D8` label over a `574420` shadow).
 struct ShadowedLabel: View {
     let text: String
     let font: Font

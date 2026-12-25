@@ -6,8 +6,6 @@
 import Shared
 import SwiftUI
 
-/// The one button that starts calibration, then a short reminder of the current step. The full
-/// instructions are on World, where the player is looking.
 struct CalibrationControls: View {
     let step: CalibrationStep
     let canStart: Bool

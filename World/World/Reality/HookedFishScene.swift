@@ -8,18 +8,15 @@ import RealityKit
 import Shared
 import simd
 
-/// The fish on the end of the line: towed below the surface during the fight, rising as it comes in,
-/// then lifted out by the line once it's caught.
 @MainActor
 final class HookedFishScene {
     let water: WaterEffects
     let underwater = UnderwaterView()
 
     private var fishByID: [String: any Catchable] = [:]
-    /// The same fish again, for the scene below the surface: an entity can't be in two scenes.
+    /// A copy: an entity can't be in two scenes.
     private var submergedFishByID: [String: any Catchable] = [:]
     private let leader = ModelEntity(mesh: .generateCylinder(height: 1, radius: 0.004), materials: [UnlitMaterial(color: .white)])
-    /// How far the fight started from the dock, and how deep the fish is now.
     private var towStart: Float?
     private var depth: Float?
     private var leaderEnds: (hook: SIMD3<Float>, mouth: SIMD3<Float>)?
@@ -34,8 +31,6 @@ final class HookedFishScene {
         self.water = water
     }
 
-    /// Loads every species up front, so the first bite of a species doesn't stall the frame loop. A
-    /// species whose asset fails to load is caught as an empty hook.
     func load(into root: Entity) async {
         if let below = underwater?.content {
             below.addChild(EnvironmentSceneBuilder.makeSun())
@@ -68,7 +63,7 @@ final class HookedFishScene {
         water.setDripping(from: nil)
     }
 
-    /// Draws the fish below the surface. Call once a frame, after the camera has moved.
+    /// Call after the camera has moved.
     func updateUnderwater(eye: Entity?, deltaTime: Float) {
         if let depth, let eye { stretchLeader(eye: eye.position(relativeTo: nil), depth: depth) }
         underwater?.update(depth: depth, eye: eye, deltaTime: deltaTime)
@@ -88,10 +83,10 @@ final class HookedFishScene {
 
     // MARK: - Fight
 
-    /// `struggle` is 0 for a tired fish, 1 for one about to break the line.
+    /// `struggle`: 0 tired, 1 about to break the line. `turn`: -1...1 sideways.
     func tow(
         speciesID: String, lengthInCentimetres: Double,
-        behind hook: SIMD3<Float>, towards rod: SIMD3<Float>, struggle: Float, deltaTime: Float
+        behind hook: SIMD3<Float>, towards rod: SIMD3<Float>, struggle: Float, turn: Float = 0, deltaTime: Float
     ) {
         show(speciesID: speciesID, lengthInCentimetres: lengthInCentimetres, .swimming)
         guard let fish else { return }
@@ -102,28 +97,22 @@ final class HookedFishScene {
         let distance = simd_length(toRod)
         let pull = toRod / max(distance, 0.001)
         let length = fish.authoredLength * scale
-        // Deep and faint at first. Every metre of line brings it closer to the surface.
         let start = max(towStart ?? distance, 4)
         towStart = start
         let remaining = min(1, max(0, (distance - 1.5) / (start - 1.5)))
         let shallow = 0.24 + 0.10 * length
-        // A small fish stays higher, or it would be lost in the deep.
-        // The machine hangs down from the line instead of trailing behind it, so it needs the room below.
         let deep = fish is CaughtMachine ? 0.5 : min(1.5, 0.75 + 0.36 * length)
         let depth = shallow + (deep - shallow) * remaining + 0.04 * sin(time * 0.9)
         self.depth = depth
 
-        // Runs to one side and then the other, because seen from the dock a fish coming straight in is
-        // little more than a head.
         let weave = 0.75 * sin(time * 0.95) + 0.22 * sin(time * 3.1)
-        let facing = simd_quatf(angle: weave, axis: [0, 1, 0]).act(pull)
+        let heading = 1.5 * turn + weave * (1 - 0.7 * abs(turn))
+        let facing = simd_quatf(angle: heading, axis: [0, 1, 0]).act(pull)
         let mouth = hook - pull * (0.10 + 0.25 * depth) - [0, depth, 0]
-        // The line pulls its head up.
         let pitch = 0.16 + 0.05 * sin(time * 2.3)
         fish.hold(mouthAt: mouth, facing: simd_normalize(facing + [0, pitch, 0]), back: [0, 1, 0], scale: scale, deltaTime: deltaTime)
         leaderEnds = (hook, mouth)
 
-        // Only a fish near the surface disturbs it.
         let nearness = 1 - remaining
         let flank = mouth - facing * length * (0.35 + 0.35 * abs(sin(time * 5)))
         water.stir(at: flank, radius: 0.12 + 0.08 * length, by: 0.004 * min(1, 0.2 + length) * sin(time * 9) * (0.4 + struggle) * (0.25 + nearness))
@@ -133,8 +122,6 @@ final class HookedFishScene {
         }
     }
 
-    /// The line between the bobber and the fish. The water shader looks everything up at the fish's
-    /// depth, so the top end goes where the shader will look for whatever is under the bobber.
     private func stretchLeader(eye: SIMD3<Float>, depth: Float) {
         guard let (hook, mouth) = leaderEnds else { return }
         let sight = simd_normalize(hook - eye)
@@ -145,7 +132,6 @@ final class HookedFishScene {
         leader.scale = [1, simd_length(line), 1]
     }
 
-    /// How far the camera stays back during the fight: closer for a small fish, or it's only a speck.
     var viewingDistance: Float {
         guard let fish else { return 2.7 }
         return min(3.1, 1.15 + 0.80 * fish.authoredLength * scale)
@@ -153,11 +139,10 @@ final class HookedFishScene {
 
     // MARK: - Catch
 
-    /// The catch, in story time: the fish bursts out, hangs on the line, and the view closes in.
     private struct Lift {
         static let rise: Float = 0.6
         static let hold: Float = 0.9
-        /// Together with the slow motion below this makes the whole catch last 5 real seconds.
+        /// 5 real seconds, with the slow motion.
         static let settle: Float = 0.737
         static let duration = rise + hold + settle
 
@@ -168,14 +153,11 @@ final class HookedFishScene {
         var swingSpeed: Float = 1.5
         var hasLeftWater = false
 
-        /// High enough for the tail to clear the water, and for a small fish to be at eye level.
         var hangingHeight: Float { max(bodyLength + 0.45, 1.9) }
 
-        /// Slow motion while the fish hangs there: twice, easing in and out.
         var speed: Float {
             let start: Float, length: Float
             if elapsed < Self.rise { return 1 }
-            // Tired out, for as long as the result is on screen.
             if elapsed >= Self.duration { return 0.45 }
             if elapsed < Self.rise + Self.hold { (start, length) = (Self.rise, Self.hold) } else { (start, length) = (Self.rise + Self.hold, Self.settle) }
             let progress = min((elapsed - start) / length, 1)
@@ -183,7 +165,6 @@ final class HookedFishScene {
             return 1 - 0.7 * ramp * ramp * (3 - 2 * ramp)
         }
 
-        /// Overshoots a little before the line takes the weight.
         var height: Float {
             let t = min(elapsed / Self.rise, 1) - 1
             return hangingHeight * (1 + 2.2 * t * t * t + 1.2 * t * t)
@@ -200,14 +181,12 @@ final class HookedFishScene {
         water.splash(at: position, strength: min(1.2, 0.35 + 0.35 * bodyLength))
     }
 
-    /// Returns `false` once the cutscene is over. The fish keeps hanging there until `hide()`, as the
-    /// picture behind the result.
+    /// False once over. The fish hangs there until `hide()`.
     func advanceLift(deltaTime: Float) -> Bool {
         guard var lift else { return false }
         let step = deltaTime * lift.speed
         lift.elapsed += step
         time += step
-        // A pendulum on the line, settling as it hangs.
         lift.swingSpeed -= (lift.swing * 6 + lift.swingSpeed * 0.9) * step
         lift.swing += lift.swingSpeed * step
         self.lift = lift
@@ -227,16 +206,13 @@ final class HookedFishScene {
         return lift.elapsed < Lift.duration
     }
 
-    /// Where the hook is while the fish is being lifted.
     var mouth: SIMD3<Float> {
         guard let lift else { return .zero }
         return lift.origin + [sin(lift.swing) * 0.5, lift.height, 0]
     }
 
-    /// The bobber shrinks with a small fish, or it would hide its head.
     var hookScale: Float { fish.map { min(1, max(0.5, $0.authoredLength * scale / 0.9)) } ?? 1 }
 
-    /// The line runs up out of view from the hook to here.
     var lineTop: SIMD3<Float> { mouth + lineDirection * 2.6 }
 
     var lineDirection: SIMD3<Float> {
@@ -244,14 +220,11 @@ final class HookedFishScene {
         return [-sin(lift.swing), cos(lift.swing), 0]
     }
 
-    /// Side-on to the camera, turning slowly on the line.
     private var back: SIMD3<Float> {
         let turn = 0.45 * sin(time * 1.1)
         return [-cos(turn), 0, sin(turn)]
     }
 
-    /// Level with the fish and as far back as its length needs, so the far bank is behind it. It
-    /// drifts sideways only a little: the dock's posts stand on both sides.
     var camera: (eye: SIMD3<Float>, target: SIMD3<Float>)? {
         guard let lift else { return nil }
         let t = min(lift.elapsed / Lift.duration, 1)
@@ -259,7 +232,7 @@ final class HookedFishScene {
         let distance = (lift.bodyLength * 1.3 + 0.75) * (1.25 - 0.25 * eased)
         let target = lift.origin + [0, lift.hangingHeight - lift.bodyLength * 0.42, 0]
         let eye = lift.origin + [min(0.6, distance * 0.3) * (1 - 1.8 * eased), max(target.y * 0.92, 1.35), distance]
-        // Slides the fish to the right at the end, to leave room for the result.
+        // Makes room for the result.
         let slide = min(1, max(0, (lift.elapsed - Lift.rise - Lift.hold) / Lift.settle))
         let aside = SIMD3<Float>(-0.24 * distance * slide * slide * (3 - 2 * slide), 0, 0)
         return (eye + aside, target + aside)

@@ -6,8 +6,6 @@
 import Foundation
 import Shared
 
-/// This phone's Rod number: picked once per install, then advertised over Bluetooth and shown on
-/// screen so the player can recognize it on the Mac.
 enum RodNumberStore {
     private static let key = "rod.number"
 

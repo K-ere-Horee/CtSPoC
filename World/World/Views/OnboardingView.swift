@@ -5,14 +5,6 @@
 
 import SwiftUI
 
-/// First-run (or on-demand, via Main Menu's "How to Play") walkthrough covering what the game is,
-/// the main objective, and how the tier/level unlock system works — closes the "World Tutorial"
-/// gap flagged open since ADR-029/038 (`GAMEPLAY_ARCHITECTURE_V1.md`: "World owns... Tutorial").
-///
-/// Deliberately does *not* include calibration instructions itself — that's
-/// `CalibrationGuidanceView`, a separately reusable, live/step-reactive component shown next (from
-/// the Main Menu, once this completes) so the exact same guidance also covers any later
-/// recalibration, not just the player's very first pass through it.
 struct OnboardingView: View {
     let onComplete: () -> Void
 
@@ -85,12 +77,7 @@ struct OnboardingView: View {
             }
             .padding(.horizontal, 40)
         }
-        // A separate `.overlay`, not another raw `ZStack` child — putting the button directly in
-        // the ZStack alongside the main content and giving the ZStack `alignment: .topTrailing`
-        // (an earlier version of this file did exactly that) applies that same alignment to every
-        // child, including the main VStack, which isn't full-width — it visibly got pushed into
-        // the top-right corner instead of staying centered. An overlay keeps the ZStack's own
-        // (default, centered) alignment untouched and positions only the button.
+        // An overlay: in the ZStack its alignment would shift the content.
         .overlay(alignment: .topTrailing) {
             Button("Skip Intro", action: onComplete)
                 .font(.caption)

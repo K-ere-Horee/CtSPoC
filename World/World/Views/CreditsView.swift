@@ -2,8 +2,6 @@
 //  CreditsView.swift
 //  World
 //
-//  Credits screen reached from the Main Menu's "Credits" button.
-//
 
 import SwiftUI
 

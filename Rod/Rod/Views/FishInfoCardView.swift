@@ -2,11 +2,6 @@
 //  FishInfoCardView.swift
 //  Rod
 //
-//  Info overlay shown after tapping the placed fish in
-//  `FishPreviewView`. Mirrors World/World/Views/ResultView.swift's card
-//  chrome (`.regularMaterial` rounded rectangle, a `stat()` row helper) so
-//  Rod's one gameplay-adjacent card reads consistently with World's.
-//
 
 import Shared
 import SwiftUI

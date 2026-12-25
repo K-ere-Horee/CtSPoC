@@ -2,8 +2,6 @@
 //  WaterRipples.metal
 //  World
 //
-//  Wave equation on a square patch of the lake, stepped by `WaterRipples`.
-//
 
 #include <metal_stdlib>
 
@@ -16,7 +14,7 @@ struct RippleDrop {
     float foam;
 };
 
-// state: r height, g previous height, b foam
+// r = height, g = previous height, b = foam
 kernel void rippleStep(texture2d<float, access::read> state [[texture(0)]],
                        texture2d<float, access::write> next [[texture(1)]],
                        constant RippleDrop *drops [[buffer(0)]],
@@ -39,13 +37,12 @@ kernel void rippleStep(texture2d<float, access::read> state [[texture(0)]],
         foam = max(foam, drops[i].foam * falloff);
     }
 
-    // Calm the rim so waves leave the patch instead of bouncing off its edge.
     float2 rim = min(float2(cell), float2(last - cell)) / 24.0;
     height *= 0.984 * saturate(0.9 + 0.1 * min(rim.x, rim.y));
     next.write(float4(clamp(height, -0.4, 0.4), here.r, foam, 0.0), cell);
 }
 
-// What the water shader reads: r,g slope towards +x and +z, b foam, a height
+// rg = slope, b = foam, a = height
 kernel void rippleSurface(texture2d<float, access::read> state [[texture(0)]],
                           texture2d<float, access::write> surface [[texture(1)]],
                           constant float &cellSize [[buffer(0)]],

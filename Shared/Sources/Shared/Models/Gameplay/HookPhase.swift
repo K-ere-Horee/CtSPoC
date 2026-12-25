@@ -1,7 +1,6 @@
 //
 //  HookPhase.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 15/07/26.
 //
 
@@ -14,13 +13,12 @@ public enum HookPhase: String, Codable, Sendable {
     case hookInWater
     case fishOnHook
     case reeling
-    /// A catch just resolved and World is showing the result screen. The
-    /// player must dismiss it (World's "Continue Fishing") before the next
-    /// cast is allowed.
     case result
+    case practice
 }
 
 public extension HookPhase {
     var allowsCasting: Bool { self == .idle }
-    var allowsReeling: Bool { self == .hookInWater || self == .fishOnHook || self == .reeling }
+    var allowsReeling: Bool { self == .hookInWater || isFight }
+    var isFight: Bool { self == .fishOnHook || self == .reeling || self == .practice }
 }

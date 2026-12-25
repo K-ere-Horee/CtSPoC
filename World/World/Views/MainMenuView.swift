@@ -1,39 +1,12 @@
 //
 //  MainMenuView.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 19/07/26.
 //
 
 import Shared
 import SwiftUI
 
-/// World's Main Menu, per `GAMEPLAY_ARCHITECTURE_V1.md`: the entry point before Connect ->
-/// Calibration -> Ready. A solid, opaque screen (not a translucent overlay) — the RealityKit
-/// scene keeps loading/connecting underneath it, but the player shouldn't see gameplay peeking
-/// through a title screen.
-///
-/// No session-control button here (ADR-038): the session start/end boundary is owned entirely by
-/// Rod's own "Start Fishing"/"End Fishing" button — this screen only reflects status. Leaving is
-/// driven by `WorldViewModel` reacting to `RodState.isFishing` flipping true, not by anything
-/// tapped here. The controls this screen does own — "Change Rod" (device pairing) and "Reset
-/// Progress" (tier-unlock progression) — are both unrelated to the fishing session boundary.
-///
-/// **Layout (title-screen redesign, supersedes ADR-081's centered stack).** The illustration is
-/// the hero: a tiny angler on a dock, seen from above, with Scott's giant shadow passing under him.
-/// Both sit in the right 60%, so every control lives in a left column over plain water instead of
-/// a centered stack covering the art.
-/// Because the real "start" action happens on Rod, the screen's primary element is a console-style
-/// prompt that tells the player what to do next on their phone (or how to get connected), not a
-/// button. "How to Play"/"Credits" are a quiet left-aligned text menu with a cream hover bar;
-/// "Change Rod"/"Reset Progress" drop to a muted footer, and Reset asks for confirmation since
-/// it erases tier progress. Connection status sits apart in the top-right corner
-/// (`RodStatusBadge`). All type is Fredoka (`Theme`), matching the logo and the rest of the
-/// HUD instead of system rounded.
-///
-/// **Credits (ADR-087).** Ownership of showing/dismissing it is purely local `@State` here (a
-/// full-screen `.overlay`, not a new `WorldViewModel.Screen` case), since Credits has no bearing
-/// on session/gameplay state, unlike every case that enum already models.
 struct MainMenuView: View {
     let connectionState: ConnectionState
     let rodChoices: [NearbyRod]
@@ -51,8 +24,6 @@ struct MainMenuView: View {
 
     static let cream = Color(red: 0.96, green: 0.92, blue: 0.84)
     static let ink = Color(red: 0.16, green: 0.12, blue: 0.09)
-    /// A deeper shade of the illustration's own teal, so the legibility gradient reads as deeper
-    /// water rather than a black box laid over it.
     static let deepWater = Color(red: 0.05, green: 0.23, blue: 0.27)
 
     private var isRodReady: Bool {
@@ -112,9 +83,6 @@ struct MainMenuView: View {
         }
     }
 
-    /// Fills the window at its own aspect ratio — the previous bare `.resizable()` stretched the
-    /// art to whatever the fullscreen display was. The left-to-center gradient is there for the small
-    /// text: cream on the untouched water is only about 4.2:1, below the 4.5:1 that size needs.
     private var backgroundImage: some View {
         ZStack {
             Color.clear
@@ -140,10 +108,6 @@ struct MainMenuView: View {
 
     // MARK: Prompt
 
-    /// The screen's primary element: the next thing the player does on their Rod, phrased for
-    /// where they actually are — connecting, calibrating (ADR-064's live step guidance, same copy
-    /// as `CalibrationGuidanceView`), or ready — with the one recovery action (Retry) only when
-    /// the link is down. The headline is always an action, never a status.
     private func prompt(isCompact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let calibrationLabel {
@@ -214,8 +178,6 @@ struct MainMenuView: View {
             MenuItem(title: "How to Play", action: onShowOnboarding)
             MenuItem(title: "Credits") { isShowingCredits = true }
         }
-        // Optical alignment: the hover bar's inner padding would otherwise indent the item text
-        // past the logo and prompt edge above it.
         .padding(.leading, -MenuItem.horizontalPadding)
     }
 
@@ -235,9 +197,6 @@ struct MainMenuView: View {
 
 // MARK: - Components
 
-/// A title-screen menu entry: plain cream Fredoka text at rest, inverted onto a cream bar on hover
-/// so the pointer always has one clear "selected" row — the classic game-menu cursor, instead of
-/// every option being a heavy card competing with the prompt above.
 private struct MenuItem: View {
     static let horizontalPadding: CGFloat = 14
 
@@ -266,8 +225,6 @@ private struct MenuItem: View {
     }
 }
 
-/// Low-emphasis destructive links for the footer: muted until hovered, so rare actions stay
-/// findable without shouting red on the title screen.
 private struct FooterLinkButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         FooterLink(configuration: configuration)

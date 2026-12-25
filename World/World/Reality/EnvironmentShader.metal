@@ -2,8 +2,7 @@
 //  EnvironmentShader.metal
 //  World
 //
-//  Foliage and ground shading. Both fade into the same haze so the far bank recedes, and both work
-//  in world space: the USDZ meshes are authored Z-up, so model space is not the scene's Y-up space.
+//  World space only: the USDZ meshes are Z-up.
 //
 
 #include <RealityKit/RealityKit.h>
@@ -15,7 +14,6 @@ using namespace metal;
 namespace {
 
 constexpr sampler tiled(coord::normalized, address::repeat, filter::linear, mip_filter::linear, max_anisotropy(4));
-// Leaf cards overlap many layers deep, so their lookups have to stay cheap.
 constexpr sampler leaves(coord::normalized, address::repeat, filter::linear, mip_filter::linear);
 
 inline float hash21(float2 p)
@@ -29,13 +27,12 @@ inline float3 cameraPosition(float4x4 worldToView)
     return -(transpose(rotation) * worldToView[3].xyz);
 }
 
-/// Aerial perspective: nothing up to 26 m, then a gentle approach to the horizon colour.
 inline float hazeAmount(float distance)
 {
     return 0.62 * (1.0 - exp(-max(distance - 26.0, 0.0) * 0.0105));
 }
 
-/// Matches `EnvironmentSceneBuilder`'s sun (elevation 38, azimuth 135) and the sky map's average.
+/// Must match `EnvironmentSceneBuilder`'s sun.
 constant float3 sunDirection = float3(-0.557, 0.616, 0.557);
 constant half3 sunColor = half3(2.35, 2.15, 1.70);
 constant half3 skyColor = half3(0.62, 0.74, 0.80);
@@ -47,7 +44,6 @@ inline half3 saturated(half3 color, half amount)
     return max(mix(half3(dot(color, half3(0.30h, 0.59h, 0.11h))), color, amount), 0.0h);
 }
 
-/// Sunlight left under the drifting clouds: 1 in the open, 0.5 in the middle of a cloud's shadow.
 inline half cloudLight(float2 position, float time)
 {
     float2 p = position * 0.052 + float2(time * 0.022, time * 0.013);
@@ -69,14 +65,10 @@ inline void applyLit(realitykit::surface_parameters params, half3 color, half fi
 
 }
 
-/// A plant's own random number in 0...1. The position RealityKit hands over changes in its last digits
-/// while the camera moves, which is enough to give a hash a new value, so trees kept swapping colours.
-/// The layout places plants on whole millimetres.
+/// Rounded: the position's last digits change as the camera moves.
 static float plantSeed(float2 base) { return hash21(round(base * 1000.0) * 0.001); }
 
-/// Wind. `custom_parameter().x` is the sway at 1 m above the plant's base; it grows with height so
-/// trunks stay planted. Phase comes from the instance position, so clones never move in step.
-/// `w` is 1 for plants that float and ride the swell instead.
+/// custom_parameter: x = sway, w = 1 for floating plants.
 [[visible]]
 void foliageGeometryModifier(realitykit::geometry_parameters params)
 {
@@ -104,23 +96,17 @@ void foliageSurfaceShader(realitykit::surface_parameters params)
     half4 texel = params.textures().base_color().sample(leaves, uv);
     if (texel.a < 0.38h) { discard_fragment(); }   // `opacityThreshold` has no effect on unlit materials
 
-    // Leaf cards overlap many layers deep, and RealityKit's full lighting plus shadow lookup on every
-    // layer doubled the frame time. This is the same sun and sky reduced to one dot product each.
     auto geo = params.geometry();
     float3 base = params.uniforms().model_to_world()[3].xyz;
     float3 position = geo.world_position();
     float3 normal = normalize(geo.normal());
-    // Both sides of a leaf card are drawn, and RealityKit turns the normal round on the back one, which
-    // left every other leaf black. The normals were authored pointing out of the plant, so point them
-    // out again: up for ground cover, away from the trunk for conifers, away from the crown's middle
-    // (5 m up at scale 1) for broadleaf trees.
+    // RealityKit flips the normal on back faces; undo it.
     float4 plant = params.uniforms().custom_parameter();
     float3 outward = plant.y < 0.5 ? float3(0.0, 1.0, 0.0)
         : position - base - (plant.z > 0.5 ? params.uniforms().model_to_world()[2].xyz * 5.0 : float3(0.0, position.y - base.y, 0.0));
     if (dot(normal, outward) < 0.0) { normal = -normal; }
     half sun = half(saturate(dot(normal, sunDirection) * 0.62 + 0.38));
     half sky = half(0.62 + 0.38 * normal.y);
-    // Foliage near the trunk and low in the crown sits in the plant's own shade; `y` is how much.
     float3 arm = position - base;
     float open01 = saturate(length(arm.xz) * 0.62 + arm.y * 0.045);
     half open = half(mix(1.0, open01, plant.y));
@@ -129,8 +115,6 @@ void foliageSurfaceShader(realitykit::surface_parameters params)
 
     float seed = plantSeed(base.xz);
     half3 tint = mix(half3(0.84, 0.94, 0.92), half3(1.16, 1.06, 0.88), half(seed));
-    // Trees differ more, so a row of them doesn't read as copies. `y` marks a tree, `z` one that
-    // turns yellow: a third of those have started to. Bark keeps its colour.
     half4 kind = half4(plant);
     half leaf = smoothstep(0.0h, 0.04h, texel.g - texel.r);
     half3 crown = mix(half3(0.70, 0.94, 1.02), kind.z > 0.5h ? half3(1.36, 1.16, 0.74) : half3(1.16, 1.08, 0.82), half(seed));
@@ -149,7 +133,6 @@ void rockSurfaceShader(realitykit::surface_parameters params)
     applyLit(params, params.textures().base_color().sample(tiled, uv).rgb, 0.10h);
 }
 
-/// Ground: a baked macro colour map multiplied by a tiling grass detail that fades with distance.
 [[visible]]
 void groundSurfaceShader(realitykit::surface_parameters params)
 {
@@ -163,8 +146,6 @@ void groundSurfaceShader(realitykit::surface_parameters params)
     half3 meadow = mix(half3(0.80, 0.98, 0.72), half3(1.22, 1.08, 0.74), smoothstep(0.35h, 0.65h, patches));
     half3 color = saturated(macro * meadow, 1.15h) * (0.35h + 1.3h * mix(fine, coarse, 0.4h));
 
-    // Wildflowers, one per cell at most, gathered where the grass is lighter. Only on real grass
-    // (green over red) and only near enough to cover a pixel.
     float2 cell = floor(position.xz * 2.4);
     float seed = hash21(cell);
     float2 centre = (cell + 0.2 + 0.6 * float2(hash21(cell + 7.1), hash21(cell + 3.7))) / 2.4;

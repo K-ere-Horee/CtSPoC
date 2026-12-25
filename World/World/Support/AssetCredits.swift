@@ -2,11 +2,6 @@
 //  AssetCredits.swift
 //  World
 //
-//  Third-party asset attributions shown by `CreditsView`. Covers every CC BY / MIT asset bundled in
-//  `World/World/Assets` and `Rod/Rod/Assets`; CC0 and project-made assets need no credit. Titles,
-//  authors, and licenses follow each work's source page, not the asset repo's `Source_Log.md`, whose
-//  names are incomplete for a few models.
-//
 
 import Foundation
 
@@ -63,7 +58,7 @@ enum AssetCredits {
         AssetCreditGroup(name: "Lake Environment", credits: environment),
     ]
 
-    /// CC BY 4.0 section 3(a)(1)(B) requires saying that the works were changed.
+    /// Required by CC BY 4.0, section 3(a)(1)(B).
     static let modificationNotice =
         "The 3D models above were modified for this game, including changes to scale, geometry, textures, and animation."
 
@@ -71,11 +66,9 @@ enum AssetCredits {
         .sketchfab(
             "Blue Marlin", by: "An Evil Sonic (Gotta_go_evil_Fast)",
             path: "blue-marlin-7d5e0636ff5e4d41820b30aefc0669ba"),
-        // Bluefin Tuna in game.
         .sketchfab(
             "Tuna Fish", by: "GoldenZtuff (dhjwdwd)",
             path: "tuna-fish-642c6515d893474a8fc8f129491efcac"),
-        // Mekong Giant Catfish in game.
         .sketchfab(
             "Ikan Patin", by: "Haruki (HarukiSabarexa)",
             path: "ikan-patin-d9e7f483b33c4f1cbd74a5eed9b97f8f"),
@@ -107,12 +100,10 @@ enum AssetCredits {
             url: URL(string: "https://github.com/mrdoob/three.js/blob/dev/examples/textures/waternormals.jpg"),
             license: .mit
         ),
-        // tree_01, whose bark texture the regenerated trees and shrub still use.
         .sketchfab(
             "Low-Poly Game-Ready Spruce Tree", by: "Dark_Knife15",
             path: "low-poly-game-ready-spruce-tree-ef06bbc949b64e81a5016e18d3263416"),
-        // The rest are the Sketchfab versions of tree_02/03, grass, reed, and rocks. Remove them once
-        // the generated replacements (asset repo CP50) ship in `Assets/Environment`.
+        // Remove once the generated trees ship.
         .sketchfab(
             "Low-Poly And Realistic Trees For Tropical Areas", by: "Chenuka Wijesundara (chenuka_wy)",
             path: "low-poly-and-realistic-trees-for-tropical-areas-538245447f80470c8f8f720d534ee12b"),
@@ -136,7 +127,7 @@ enum AssetCredits {
             path: "low-poly-rock-formation-3c8bba7c8c444fc0b7e1b40d1f59ca04"),
     ]
 
-    /// The MIT License requires its copyright and permission notice to ship with the texture.
+    /// The MIT License requires shipping this notice.
     static let threeJSLicense = """
         waternormals.jpg: The MIT License. Copyright © 2010-2026 three.js authors
 

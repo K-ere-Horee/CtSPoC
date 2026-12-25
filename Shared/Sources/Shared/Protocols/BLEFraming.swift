@@ -1,23 +1,15 @@
 //
 //  BLEFraming.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 17/07/26.
 //
 
 import Foundation
 
-/// Splits an encoded message into BLE-packet-sized chunks, prefixed with a 4-byte big-endian
-/// length header so a receiver (`BLEMessageReassembler`) can tell where one message ends and
-/// the next begins even when a single message spans multiple packets. Pure `Data` manipulation
-/// — no CoreBluetooth import, so this stays usable from both Rod and World's transport layers
-/// without Shared taking on a platform dependency.
+/// Chunks start with a 4-byte big-endian length.
 public enum BLEFraming {
     public static let headerSize = 4
 
-    /// `maxChunkSize` is the raw bytes-per-packet budget (already accounting for whatever ATT
-    /// overhead the caller has subtracted) — every chunk this returns, including the header on
-    /// the first one, fits within it.
     public static func chunks(for payload: Data, maxChunkSize: Int) -> [Data] {
         precondition(maxChunkSize > headerSize, "maxChunkSize must exceed the framing header size")
 
@@ -41,18 +33,11 @@ public enum BLEFraming {
     }
 }
 
-/// Accumulates raw chunks fed from successive BLE deliveries (notify/indicate/write callbacks)
-/// and yields complete messages once enough bytes have arrived. One instance per inbound
-/// characteristic — feeding chunks from two different logical streams into the same
-/// reassembler would corrupt both.
 public final class BLEMessageReassembler {
     private var buffer = Data()
 
     public init() {}
 
-    /// Feed one raw received chunk. Returns every message that became complete as a result —
-    /// normally 0 or 1, but could be more if multiple small messages arrived coalesced into a
-    /// single delivery.
     @discardableResult
     public func feed(_ chunk: Data) -> [Data] {
         buffer.append(chunk)
@@ -71,8 +56,7 @@ public final class BLEMessageReassembler {
         return messages
     }
 
-    /// Discard any partial, never-to-be-completed message — call this on disconnect so a stale
-    /// fragment from a previous connection can't corrupt the first message of the next one.
+    /// Call on disconnect.
     public func reset() {
         buffer.removeAll()
     }

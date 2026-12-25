@@ -6,10 +6,6 @@
 import Shared
 import SwiftUI
 
-/// Connection status pill in the Main Menu's top-right corner, away from the prompt so the headline
-/// stays the only thing to read in the left column. Shows the link state only; calibration progress
-/// belongs to the prompt it explains. The dark fill keeps the label legible wherever the
-/// illustration crops behind it, and the outline separates it from Scott's equally dark tail.
 struct RodStatusBadge: View {
     let connectionState: ConnectionState
     let rodName: String?
@@ -52,8 +48,6 @@ struct RodStatusBadge: View {
     }
 }
 
-/// Small arc spinner for the searching/connecting states. Drawn by hand (not `ProgressView`) so it
-/// takes the menu's cream color at the label's size, and stays still under Reduce Motion.
 private struct SearchingSpinner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isSpinning = false

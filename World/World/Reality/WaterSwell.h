@@ -2,8 +2,6 @@
 //  WaterSwell.h
 //  World
 //
-//  The slow heave of the lake, shared by the water surface and whatever floats on it.
-//
 
 #pragma once
 

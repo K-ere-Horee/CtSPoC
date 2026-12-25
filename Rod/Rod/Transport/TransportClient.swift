@@ -1,7 +1,6 @@
 //
 //  TransportClient.swift
 //  Rod
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
@@ -9,15 +8,6 @@ import CoreBluetooth
 import Foundation
 import Shared
 
-/// Rod is the BLE **peripheral**: it advertises the fishing-rod GATT service and pushes
-/// `RodState`/one-shot events to whichever central (World) subscribes, mirroring the previous
-/// MultipeerConnectivity "client" role (the side that actively broadcasts itself).
-///
-/// `@MainActor` because the peripheral manager is constructed with `queue: nil` (main queue),
-/// so every CoreBluetooth delegate callback already lands on the main queue — isolating this
-/// class to `@MainActor` (matching `RodViewModel`) makes that guarantee explicit and lets
-/// `send(_:)`'s mutable send-queue state be touched from both delegate callbacks and direct
-/// calls without a separate lock.
 @MainActor
 final class TransportClient: NSObject, TransportProtocol {
 
@@ -51,7 +41,6 @@ final class TransportClient: NSObject, TransportProtocol {
     private var isServiceAdded = false
     private var reliableSendQueue: [QueuedSend] = []
 
-    /// The name this Rod advertises, also shown on its own screen.
     let rodName = RodName.displayName(for: RodNumberStore.load())
 
     var isConnected: Bool { subscribedCentral != nil }
@@ -129,28 +118,17 @@ final class TransportClient: NSObject, TransportProtocol {
 
     // MARK: - Sending
 
-    /// Bytes available per packet for the currently subscribed central — `BLEFraming` accounts
-    /// for its own header within this budget.
     private func chunkBudget() -> Int {
         guard let central = subscribedCentral else { return 20 }
         return max(BLEFraming.headerSize + 1, central.maximumUpdateValueLength)
     }
 
-    /// Restricts every notify/indicate send to the connected World (`nil` would mean "every
-    /// subscribed central," including a second Mac this Rod turned away — see `didSubscribeTo`).
+    /// `nil` would send to every subscribed Mac.
     private var sendTargets: [CBCentral]? {
         subscribedCentral.map { [$0] }
     }
 
-    /// Never fragments: a `.state` sample that doesn't fit in one packet is dropped outright
-    /// rather than risking a desynced multi-chunk stream on a channel with no delivery
-    /// guarantee — see `SessionConfiguration.bleStateCharacteristicUUID`'s doc comment. A fresher
-    /// sample is always ~33 ms away, so silently dropping one oversized sample is the same
-    /// semantics `NetworkMessage.requiresReliableDelivery` already documents for this path. This
-    /// used to fail with zero signal (ADR-063: `RodState.CodingKeys` exists specifically to keep
-    /// a populated-`castSolution` payload safely under one chunk) — logged now so a future field
-    /// addition that creeps back over budget shows up immediately instead of silently dropping
-    /// every affected message.
+    /// Never fragments: oversized samples are dropped.
     private func sendUnreliable(_ data: Data) {
         guard let stateCharacteristic else { return }
         let framed = BLEFraming.chunks(for: data, maxChunkSize: chunkBudget())
@@ -168,10 +146,7 @@ final class TransportClient: NSObject, TransportProtocol {
         #endif
     }
 
-    /// Fragments if needed and queues behind any send already in flight, so overlapping calls
-    /// (e.g. two `.fishingEvent`s sent close together) don't clobber each other's chunk lists —
-    /// each waits its turn via CoreBluetooth's own indicate backpressure
-    /// (`updateValue` returning `false` until `peripheralManagerIsReady` fires).
+    /// Fragments, and queues behind sends in flight.
     private func sendReliable(_ data: Data) async throws {
         let chunks = BLEFraming.chunks(for: data, maxChunkSize: chunkBudget())
         try await withCheckedThrowingContinuation { continuation in
@@ -212,11 +187,7 @@ final class TransportClient: NSObject, TransportProtocol {
     }
 }
 
-// `@preconcurrency`: `CBPeripheralManagerDelegate` (Objective-C, unisolated) is called by
-// CoreBluetooth on the queue passed to `CBPeripheralManager(delegate:queue:)` — `nil` here means
-// the main queue, matching this class's own `@MainActor` isolation in practice even though the
-// protocol itself carries no such guarantee statically. This is the standard bridge for
-// implementing an unisolated ObjC delegate protocol from an actor-isolated Swift type.
+// `@preconcurrency`: callbacks arrive on the main queue.
 extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
 
     func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
@@ -229,7 +200,7 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
             setUpServiceIfNeeded()
             startAdvertisingIfPossible()
         case .poweredOff, .unauthorized, .unsupported:
-            // CoreBluetooth drops the central here without calling `didUnsubscribeFrom`.
+            // CoreBluetooth doesn't call `didUnsubscribeFrom` here.
             dropCentral()
             onStateChange?(.failed)
         default:
@@ -261,9 +232,7 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
 
     func peripheralManager(_ peripheral: CBPeripheralManager, central: CBCentral, didSubscribeTo characteristic: CBCharacteristic) {
         guard characteristic.uuid == stateUUID else { return }
-        // World chooses the Rod (`RodPairingPolicy`); a free Rod accepts whichever World connects.
-        // Keeping a second allowlist here used to leave the two sides disagreeing: World showed
-        // "connected" while Rod silently ignored it. Only a Rod already in use turns a Mac away.
+        // World chooses the Rod; a free Rod accepts any World.
         if let subscribedCentral, central.identifier != subscribedCentral.identifier {
             #if DEBUG
             print("[CLIENT] Busy, ignoring central: \(central.identifier)")
@@ -274,7 +243,7 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
         print("[CLIENT] Central subscribed: \(central.identifier)")
         #endif
         subscribedCentral = central
-        // Hidden from other Macs until this one lets go.
+        // Hides this Rod from other Macs.
         peripheralManager.stopAdvertising()
         onStateChange?(.ready)
     }
@@ -302,9 +271,6 @@ extension TransportClient: @preconcurrency CBPeripheralManagerDelegate {
                     let message = try decoder.decode(NetworkMessage.self, from: messageData)
                     onMessage?(message)
                 } catch {
-                    // Was a silent `try?` — a schema mismatch (e.g. only one of Rod/World rebuilt
-                    // after a `RodState`/`NetworkMessage` field change) previously dropped every
-                    // message with zero signal, reading as "connected but nothing ever happens."
                     #if DEBUG
                     print("[CLIENT] Failed to decode incoming message (\(messageData.count) bytes): \(error)")
                     #endif

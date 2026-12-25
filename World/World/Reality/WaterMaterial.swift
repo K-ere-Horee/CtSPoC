@@ -1,19 +1,15 @@
 //
 //  WaterMaterial.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 17/07/26.
 //
 
 import RealityKit
 import Metal
 
-/// Builds the real-time water material (`WaterShader.metal`) for `water_surface`.
 @MainActor
 enum WaterMaterial {
 
-    /// Replaces the water mesh's material. If the shader library is unavailable the shipped flat
-    /// placeholder stays, which is better than crashing.
     static func apply(to entity: Entity, ripples: TextureResource?, underwater: TextureResource?) {
         guard let material = try? makeMaterial(ripples: ripples, underwater: underwater) else { return }
         entity.forEachModel { model in
@@ -28,11 +24,11 @@ enum WaterMaterial {
             geometryModifier: .init(named: "waterGeometryModifier", in: library),
             lightingModel: .lit
         )
-        // The texture slots are only carriers here; see the shader header for what each one holds.
+        // The slots are only carriers; `WaterShader.metal` reads them.
         if let reflection = BundledTexture.load("lake_reflection", "jpg", semantic: .color) {
             material.baseColor.texture = .init(reflection)
         }
-        // MIT-licensed (three.js `waternormals.jpg`); attribution is tracked with the CC-BY assets.
+        // MIT licensed (three.js).
         if let normals = BundledTexture.load("water_normal", "jpg", semantic: .normal) {
             material.normal.texture = .init(normals)
         }

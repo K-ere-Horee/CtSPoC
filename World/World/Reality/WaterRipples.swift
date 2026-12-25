@@ -7,20 +7,17 @@ import Metal
 import RealityKit
 import simd
 
-/// Simulated waves on the part of the lake the hook can reach. Everything that touches the water
-/// pushes on it, and the rings, wakes and their overlaps follow from the simulation.
 @MainActor
 final class WaterRipples {
-    /// Must match `rippleOrigin` and `rippleSize` in `WaterShader.metal`.
+    /// Must match `WaterShader.metal`.
     private static let origin: SIMD2<Float> = [-16, -37]
     private static let size: Float = 32
     private static let cells = 512
     private static let step: Float = 1 / 60
     private static let maximumDrops = 16
-    /// How long a push keeps the simulation running; the waves have died down by then.
     private static let settleTime: Float = 9
 
-    /// Same layout as `RippleDrop` in `WaterRipples.metal`.
+    /// Must match `RippleDrop` in `WaterRipples.metal`.
     private struct Drop {
         var cell: SIMD2<Float>
         var radius: Float
@@ -80,7 +77,7 @@ final class WaterRipples {
         activeTime = Self.step
     }
 
-    /// Pushes the surface by `push` metres (negative is down) within `radius` metres.
+    /// Metres; negative pushes down.
     func push(at position: SIMD3<Float>, radius: Float, by push: Float, foam: Float = 0) {
         guard drops.count < Self.maximumDrops else { return }
         let cellSize = Self.size / Float(Self.cells)

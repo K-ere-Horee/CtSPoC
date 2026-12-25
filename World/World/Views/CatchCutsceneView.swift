@@ -5,11 +5,6 @@
 
 import SwiftUI
 
-/// Shown while `WorldViewModel.isShowingCatchCutscene` is true: the few seconds between a catch
-/// resolving and `ResultView` appearing (ADR-045), while the line lifts the fish out of the water in the
-/// scene behind this. Can't be dismissed: it ends with the cutscene.
-///
-/// The title stands in the lower left, because the fish hangs in the middle.
 struct CatchCutsceneView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShown = false
