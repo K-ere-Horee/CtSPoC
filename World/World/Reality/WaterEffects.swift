@@ -7,13 +7,11 @@ import AppKit
 import RealityKit
 import simd
 
-/// Splashes, drips and ripples. Callers say what touched the water; this decides how it looks.
 @MainActor
 final class WaterEffects {
     let root = Entity()
     let ripples = WaterRipples()
 
-    /// Reused in turn, so a second splash doesn't cut the first one short.
     private let splashes: [Entity]
     private var nextSplash = 0
     private let drips = Entity()
@@ -32,13 +30,12 @@ final class WaterEffects {
         untilRise -= deltaTime
         if untilRise <= 0 {
             untilRise = .random(in: 2...6)
-            // A fish somewhere out there taking an insect: nothing but rings.
             ripples?.push(at: [.random(in: -11...11), 0, .random(in: -28 ... -9)], radius: 0.10, by: .random(in: -0.045 ... -0.02))
         }
         ripples?.update(deltaTime: deltaTime)
     }
 
-    /// `strength` 0.3 is a bobber landing, 1 a large fish breaking the surface.
+    /// `strength`: 0.3 bobber, 1 large fish.
     func splash(at position: SIMD3<Float>, strength: Float) {
         let entity = splashes[nextSplash]
         nextSplash = (nextSplash + 1) % splashes.count
@@ -49,7 +46,6 @@ final class WaterEffects {
         ripples?.push(at: position, radius: 0.10 + 0.14 * strength, by: -0.03 - 0.05 * strength, foam: min(1, 0.6 + strength))
     }
 
-    /// Something moving through the surface: a bobbing float, a fish's flank.
     func stir(at position: SIMD3<Float>, radius: Float, by push: Float, foam: Float = 0) {
         ripples?.push(at: position, radius: radius, by: push, foam: foam)
     }
@@ -88,7 +84,6 @@ final class WaterEffects {
         return emitter
     }
 
-    /// Specks drifting in the sun over the water.
     private static func makePollen() -> Entity {
         var emitter = ParticleEmitterComponent()
         emitter.emitterShape = .box

@@ -8,19 +8,14 @@ import Metal
 import RealityKit
 import simd
 
-/// What the player sees through the lake's surface. The water is opaque, so whatever swims below it
-/// is drawn separately, from the same eye, into a texture that `WaterShader.metal` bends and tints.
 @MainActor
 final class UnderwaterView {
-    /// Things to show below the surface go in here instead of in the main scene.
     let content = Entity()
     let texture: TextureResource
-    /// The entity whose material shows the texture.
     var surface: Entity?
 
     private static let width = 1280
     private static let height = 960
-    /// Water bends the line of sight down, so the shader looks well below the edge of the screen.
     private static let extraHeight: Float = 1.6
 
     private let renderer: RealityRenderer
@@ -56,7 +51,7 @@ final class UnderwaterView {
         self.shown = shown
         self.texture = texture
 
-        // The water shader needs plain light values, and an empty background to tell fish from water.
+        // The shader needs plain light values and an empty background.
         renderer.cameraSettings.isToneMappingEnabled = false
         renderer.cameraSettings.colorBackground = .color(CGColor(red: 0, green: 0, blue: 0, alpha: 0))
         content.addChild(camera)
@@ -64,7 +59,7 @@ final class UnderwaterView {
         renderer.activeCamera = camera
     }
 
-    /// Call after the main camera has moved. `depth` is how far down the content is, `nil` for none.
+    /// Call after the camera has moved. `depth` nil = nothing below.
     func update(depth: Float?, eye: Entity?, deltaTime: Float) {
         guard let depth, let eye, var lens = eye.components[PerspectiveCameraComponent.self] else {
             if isShowing { setLook(.zero) }
@@ -96,7 +91,7 @@ final class UnderwaterView {
         setLook([depth, 0, halfHeight * Float(Self.width) / Float(Self.height), halfHeight])
     }
 
-    /// Read by `belowSurface` in `WaterShader.metal`: depth, unused, and the lens's half extents.
+    /// x = depth, zw = lens half extents; read by `WaterShader.metal`.
     private func setLook(_ look: SIMD4<Float>) {
         surface?.forEachModelEntity { model, component in
             var component = component

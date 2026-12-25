@@ -6,8 +6,6 @@
 import Shared
 import SwiftUI
 
-/// One button per nearby Rod, shown in the Main Menu's prompt when World can't tell which one is
-/// the player's. Each label matches the number on that phone's own screen.
 struct RodPickerView: View {
     let rods: [NearbyRod]
     let onChoose: (NearbyRod) -> Void
@@ -26,8 +24,6 @@ struct RodPickerView: View {
     }
 }
 
-/// The Main Menu's only filled button, for getting the Rod connected — the one thing the player can
-/// do on this Mac to make progress.
 struct PrimaryPillButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label

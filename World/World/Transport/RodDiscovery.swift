@@ -7,8 +7,6 @@ import CoreBluetooth
 import Foundation
 import Shared
 
-/// The Rods found by `TransportHost`'s current scan, and whether that scan has run long enough to
-/// act on ones World doesn't know.
 @MainActor
 final class RodDiscovery {
 
@@ -36,7 +34,7 @@ final class RodDiscovery {
         found.removeAll()
     }
 
-    /// CoreBluetooth reports a Rod again once the scan response adds its name, so this replaces.
+    /// Reported again once the name arrives, so replace.
     func record(_ peripheral: CBPeripheral, name: String) {
         found.removeAll { $0.rod.id == peripheral.identifier }
         found.append((NearbyRod(id: peripheral.identifier, name: name), peripheral))

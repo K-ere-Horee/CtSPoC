@@ -5,28 +5,23 @@
 
 import Foundation
 
-/// Builds a `MotionProfile` from the live motion stream without any button presses between steps:
-/// each one ends by itself once the gesture it asks for is recognized. A press used to end each
-/// step, and the hand movement of pressing was recorded as part of the gesture.
 public struct MotionCalibrator: Sendable {
 
     private enum Tuning {
-        /// Time to raise the phone and look at World after pressing "Calibrate".
         static let leadIn: TimeInterval = 1.5
         static let stillDuration: TimeInterval = 1
-        /// rad/s. A hand holding still stays well below this.
+        /// rad/s.
         static let stillRotationRate = 0.35
 
-        /// g. Anything weaker is the phone being moved around, not a flick.
+        /// g.
         static let weakestFlick = 0.5
-        /// g. Strong enough to be the flick itself rather than the pull back before it.
+        /// g.
         static let clearFlick = 1.2
         static let quietAcceleration = 0.25
         static let quietDuration: TimeInterval = 0.4
-        /// How long a weaker or still-moving flick waits for a stronger one.
         static let strongerFlickWait: TimeInterval = 1.5
 
-        /// rad/s. A full turn every five seconds.
+        /// rad/s.
         static let reelRotationRate = 1.2
         static let reelDuration: TimeInterval = 2.5
         static let longestReelPause: TimeInterval = 0.5
@@ -47,7 +42,7 @@ public struct MotionCalibrator: Sendable {
         step = .idle
     }
 
-    /// Returns `true` when this sample completed the current step.
+    /// True when this sample completed the step.
     public mutating func add(_ input: RodMotionInput) -> Bool {
         let previousStep = step
         switch step {
@@ -87,8 +82,6 @@ public struct MotionCalibrator: Sendable {
         guard (isClear && hasSettled) || hasWaited else { return }
 
         profile.castPose = MotionPose.mean(of: samples.suffix(10).map(\.pose))
-        // Never above the weakest flick accepted here, so a hard flick now doesn't make every later
-        // cast need one.
         profile.castAcceleration = min(Tuning.weakestFlick, abs(strongest.accelerationZ) * 0.2)
         profile.castAccelerationSign = strongest.accelerationZ >= 0 ? 1 : -1
         profile.castDuration = 0.8
@@ -104,8 +97,7 @@ public struct MotionCalibrator: Sendable {
         samples.append(input)
         guard duration >= Tuning.reelDuration else { return }
 
-        // Reeling rolls the phone all the way around, so the average pose of the whole motion is
-        // an arbitrary point on that circle. The half farthest from idle is what sets it apart.
+        // A full roll averages to nothing useful, so use the half farthest from idle.
         let idle = profile.idlePose
         let farthestFirst = samples.map(\.pose).sorted { $0.distance(to: idle) > $1.distance(to: idle) }
         profile.reelPose = MotionPose.mean(of: Array(farthestFirst.prefix(samples.count / 2)))

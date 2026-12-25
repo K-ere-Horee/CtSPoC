@@ -6,10 +6,7 @@
 import AppKit
 import Shared
 
-/// A hidden catch for 97KoboLab, the audio-visual lab in Jakarta where the game is shown. Their open
-/// night is called "Bring Your Own Machine", and here somebody's machine ended up in the lake.
-///
-/// It isn't in `FishCatalog`, because the fish log and Rod's album list everything in there.
+/// Not in `FishCatalog`: Rod's album and the fish log list everything there.
 enum MachineCatch {
     static let species = FishSpecies(
         id: "byom_machine",
@@ -26,12 +23,9 @@ enum MachineCatch {
 
     static let note = "\u{201C}Bring Your Own Machine,\u{201D} they said. Greetings to everyone at 97KoboLab, Blok M."
 
-    /// One bite in this many.
     static let odds = 97
 }
 
-/// Runs `action` when `keys` are typed one after the other. For presenters: 9 and 7 put the machine on
-/// the next bite.
 @MainActor
 final class SecretKeys {
     private var monitor: Any?
@@ -45,7 +39,7 @@ final class SecretKeys {
                 typed = ""
                 action()
             }
-            // Swallowed, or the Mac beeps at every key nobody handles.
+            // Swallowed, or the Mac beeps.
             return keys.contains(key) ? nil : event
         }
     }

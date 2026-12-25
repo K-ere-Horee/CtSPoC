@@ -1,13 +1,11 @@
 //
 //  RodMotionInterpreter.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 15/07/26.
 //
 
 import Foundation
 
-/// Current device motion. Orientation is intentionally kept separate from interpretation.
 public struct RodMotionInput: Sendable, Equatable {
     public let timestamp: TimeInterval
     public let pitch: Double
@@ -53,8 +51,6 @@ public struct RodMotionInterpretation: Sendable, Equatable {
     public let action: RodAction
     public let reelSpeed: Float
     public let castPower: Float
-    /// Live seconds held in the backswing/charging zone this attempt — transmitted so World can
-    /// show the actual charging timer, not just the normalized `castPower` bar (ADR-056).
     public let castHoldDuration: TimeInterval
     public let debug: MotionDebugDecision
     public let castSnapshot: CastSnapshot?
@@ -84,7 +80,6 @@ public struct RodMotionInterpretation: Sendable, Equatable {
     }
 }
 
-/// Classifies movement by comparing current orientation to the player's poses.
 public final class RodMotionInterpreter {
     public var profile: MotionProfile
 
@@ -94,17 +89,9 @@ public final class RodMotionInterpreter {
     private var tracker = RodPoseTracker()
     private var previousCastPhase: RodMotionPhase = .idle
     private var releasedCastPower: Float = 0
-    /// Timestamp the current cast gesture's backswing/charging hold began — `nil` whenever not
-    /// currently holding one. Reset (cleared) whenever a fresh cast gesture begins; feeds both the
-    /// live `castPower` meter and, via `CastSnapshot`, `CastResolver`'s final gameplay power.
     private var castHoldStartTimestamp: TimeInterval?
-    /// Seconds for one full oscillation of the timing meter (ADR-057) — must match
-    /// `CastConfig.oscillationPeriod` so the live meter agrees with `CastResolver`'s authoritative
-    /// calculation of the same `backswingHoldDuration` value.
+    /// Must match `CastConfig.oscillationPeriod`.
     private let oscillationPeriod: TimeInterval = 3.5
-    /// The hold duration a cast actually released at — frozen and replayed during `followThrough`
-    /// (mirrors `releasedCastPower`) so the meter shows the final release timing, not a still-
-    /// oscillating one.
     private var releasedHoldDuration: TimeInterval = 0
 
     private enum Classification: String {
@@ -128,8 +115,6 @@ public final class RodMotionInterpreter {
         tracker = RodPoseTracker()
     }
 
-    /// Installs the idle frame immediately so calibration preview and runtime
-    /// rendering consume the same corrected orientation.
     public func setIdlePose(_ pose: MotionPose) {
         profile.idlePose = pose
         hasIdleReference = true
@@ -141,9 +126,7 @@ public final class RodMotionInterpreter {
         castHoldStartTimestamp = nil
     }
 
-    /// Makes the given heading "straight ahead" without redoing the calibration. CoreMotion picks a
-    /// new zero for yaw every time motion updates start, so a saved profile's headings mean nothing
-    /// in a later session; pitch and roll are measured against gravity and stay valid.
+    /// CoreMotion's yaw zero changes every session.
     public func recenterYaw(on yaw: Double) {
         let offset = yaw - profile.idlePose.yaw
         func turned(_ pose: MotionPose) -> MotionPose {
@@ -155,13 +138,6 @@ public final class RodMotionInterpreter {
         tracker = RodPoseTracker()
     }
 
-    /// - Parameter isCastingArmed: Gates whether a pose classified closest to `castPose` is
-    ///   actually treated as a cast attempt. When `false`, any such pose is treated exactly like
-    ///   `.idle` — no backswing tracking, no charging phase, no cast meter — so ordinary phone
-    ///   movement can never accidentally start a charge. The caller (Rod's "Start Casting" button)
-    ///   sets this only for the duration of one attempt; it's automatically consumed (the caller
-    ///   should disarm) once `RodMotionInterpretation.castSnapshot` comes back non-`nil`, meaning a
-    ///   real cast just fired.
     public func interpret(_ input: RodMotionInput, isCastingArmed: Bool) -> RodMotionInterpretation {
         let current = MotionPose(pitch: input.pitch, roll: input.roll, yaw: input.yaw)
 
@@ -193,27 +169,10 @@ public final class RodMotionInterpreter {
             selectedPose: classification.rawValue
         )
 
-        // Cleared whenever not armed, regardless of which classification branch runs below — the
-        // single reset point for a fresh cast attempt. Deliberately *not* tied to
-        // "classification just changed to .cast" (see `case .cast:` below): a single noisy frame
-        // where the pose momentarily reads fractionally closer to idle than cast — real sensor
-        // jitter while the player is holding deliberately still to charge — used to flip
-        // `previousClassification` to `.idle` for that one frame, so the very next frame's
-        // re-entry into `.cast` looked exactly like a fresh attempt and reset the hold timer back
-        // to zero. That silently discarded however long the player had already been charging,
-        // reading as "the cast never charges no matter how long I hold it."
+        // The only place a cast attempt resets; a jittery pose must not.
         if !isCastingArmed {
             castHoldStartTimestamp = nil
         } else {
-            // A fresh "Start Casting" press always wins over a still-ticking `followThrough`
-            // cooldown from the *previous* attempt. Without this, pressing the button again
-            // shortly after a release (well within `profile.castDuration`, since Rod's own
-            // cooldown timer is a purely local gesture-recognition detail, independent of the
-            // World round-trip that flips `HookPhase` away from `.idle`) would hit the guard below
-            // and keep replaying `releasedCastPower`/`releasedHoldDuration` — the *previous* cast's
-            // frozen values, which the oscillating meter (ADR-057) can easily have released at or
-            // near its peak. That read as "the instant I press Start Casting, power is already
-            // maxed," when it was really just the last cast's leftover freeze-frame.
             castEndsAt = input.timestamp
         }
 
@@ -221,30 +180,14 @@ public final class RodMotionInterpreter {
             return result(pose: relativePose(from: current), orientation: orientation, phase: .followThrough, action: .casting, reelSpeed: 0, castPower: releasedCastPower, castHoldDuration: releasedHoldDuration, debug: debug)
         }
 
-        // Once armed, the timing meter runs immediately regardless of the raw pose classification
-        // above (ADR-061) — the player shouldn't have to first swing the phone into
-        // backswing/cast-pose territory before the meter starts; pressing "Start Casting" alone
-        // starts it, and only the flick (forward acceleration, below) matters from then on. Before
-        // this, arming while holding the phone in its idle position left `classification == .idle`
-        // and the meter pinned at 0 until the player moved the phone closer to `castPose` first,
-        // which read as a delay between pressing the button and the meter actually appearing.
         if isCastingArmed {
             let isFreshCastEntry = previousClassification != .cast
-            // Only starts the timer if it isn't already running — a momentary classification
-            // flicker back to `.idle`/`.reel` and straight back to `.cast` (jitter, not a genuine
-            // release-then-recast) must not restart it. It's cleared only by the unarmed-guard
-            // above or by `updateProfile(_:)`/`setIdlePose(_:)`'s full resets.
             if castHoldStartTimestamp == nil {
                 castHoldStartTimestamp = input.timestamp
             }
             let holdDuration = input.timestamp - castHoldStartTimestamp!
 
-            // Timing-meter curve (ADR-057), matching `CastResolver.resolve(_:)` exactly so the live
-            // meter agrees with what a release will actually produce: power oscillates
-            // continuously between 0 and 1 for as long as the backswing is held — "meteran naik
-            // turun perlahan" — rather than ramping up and capping. The flick (`forwardMotion`
-            // below) still triggers the release; it never scales the result (ADR-056), it just
-            // locks in whatever this formula reads at that instant.
+            // Must match `CastResolver.resolve(_:)`.
             let oscillationPhase = holdDuration * 2 * Double.pi / max(oscillationPeriod, 0.001)
             let castPower = Float((1 - cos(oscillationPhase)) / 2)
 
@@ -268,9 +211,6 @@ public final class RodMotionInterpreter {
 
         switch classification {
         case .cast:
-            // Pose reads closest to `castPose`, but no "Start Casting" press has armed a cast
-            // attempt — treat exactly like `.idle` rather than silently starting a hold timer the
-            // player never asked for. (`castHoldStartTimestamp` already cleared above.)
             previousClassification = .idle
             previousCastPhase = .idle
             return result(pose: relativePose(from: current), orientation: orientation, phase: .idle, action: .idle, reelSpeed: 0, castPower: 0, debug: debug)

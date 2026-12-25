@@ -5,12 +5,6 @@
 
 import SwiftUI
 
-/// Shown once, at app launch, while `ContentView`'s `RealityView` asynchronously loads the
-/// environment/rod-rig/fish assets (`WorldViewModel.makeSceneEntity()`) — an opaque overlay over
-/// the same always-mounted RealityKit scene `MainMenuView`/`OnboardingView` also overlay, so the
-/// player never sees an empty/half-built scene flash by before the menu appears (ADR-082).
-/// `WorldViewModel` transitions `screen` away from `.loading` itself, from `sceneDidFinishLoading()`
-/// — this view has no dismiss logic of its own.
 struct LoadingScreenView: View {
     var body: some View {
         ZStack {
@@ -18,8 +12,6 @@ struct LoadingScreenView: View {
                 .resizable()
                 .ignoresSafeArea()
 
-            // Requested directly as a flat color layer, not a gradient: "tambahin semacam
-            // rectangle layer dengan fills #505277 dengan opacity 40%."
             Color(red: 0x50 / 255, green: 0x52 / 255, blue: 0x77 / 255)
                 .opacity(0.4)
                 .ignoresSafeArea()

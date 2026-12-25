@@ -1,13 +1,11 @@
 //
 //  RodState.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
 import Foundation
 
-/// Complete controller snapshot. This is the single source of truth sent to World.
 public struct RodState: Codable, Sendable, Equatable {
 
     public let timestamp: TimeInterval
@@ -24,41 +22,16 @@ public struct RodState: Codable, Sendable, Equatable {
     public let castSolution: CastSolution?
     public let motionPhase: RodMotionPhase
     public let castPower: Float
-    /// Live seconds held in the current backswing/charging attempt — lets World show the actual
-    /// charging timer alongside the normalized `castPower` bar (ADR-056).
     public let castHoldDuration: TimeInterval
-    /// Whether the player has pressed "Start Fishing" on Rod. World drives its own Main Menu <->
-    /// Playing transition off this field (see ADR-038) instead of a World-side button — Rod is
-    /// the sole authority for the session boundary.
     public let isFishing: Bool
-    /// Whether the player has pressed "Start Casting" and a cast attempt is currently armed (see
-    /// `RodMotionInterpreter.interpret(_:isCastingArmed:)`'s own doc comment). Transmitted
-    /// (ADR-061) so World can react to the button press itself, not just the eventual flick —
-    /// specifically, auto-dismissing the result screen the instant the player arms a new cast
-    /// instead of requiring a separate "Continue Fishing" tap on World first.
     public let isCastingArmed: Bool
-    /// Live motion-calibration step (ADR-064), transmitted so World can render calibration
-    /// guidance itself instead of that instruction text living only on Rod — see
-    /// `CalibrationStep`'s own doc comment for the design-intent citation.
     public let calibrationStep: CalibrationStep
-    /// Momentary (ADR-117): true for exactly the one `RodState` broadcast triggered by pressing
-    /// Rod's "Next" tutorial button, `false` again immediately after — World reacts to it as an
-    /// edge (like `isCastingArmed`'s own momentary-press handling), not a held state.
+    /// True for one state only.
     public let tutorialAdvanceRequested: Bool
-    /// Momentary (ADR-117), same shape as `tutorialAdvanceRequested` but for Rod's "Skip Tutorial"
-    /// button.
+    /// True for one state only.
     public let tutorialSkipRequested: Bool
 
-    /// Short wire keys (ADR-063). `RodState` is sent on BLE's unreliable `.state` notify path,
-    /// which `TransportClient.sendUnreliable(_:)` deliberately never fragments across multiple BLE
-    /// packets (a desync risk on a channel with no delivery guarantee) — a message that doesn't
-    /// fit one chunk is dropped outright instead. Under the default (property-name) keys, a
-    /// `RodState` with a populated `castSolution` — i.e. during and immediately after *every* real
-    /// cast — reliably measured 531-542 bytes against the connection's ~512-byte one-chunk budget,
-    /// meaning every single cast attempt was silently dropped for its entire `followThrough`
-    /// window: Rod computed and released a valid cast, World never received it, nothing ever
-    /// logged an error anywhere. Short keys bring that same payload back under 512 bytes with real
-    /// margin (~420 bytes measured), independent of whatever future fields get added.
+    /// Short keys: a state must fit in one BLE packet.
     enum CodingKeys: String, CodingKey {
         case timestamp = "ts"
         case distance = "d"

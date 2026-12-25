@@ -1,7 +1,6 @@
 //
 //  TransportHost.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
@@ -9,14 +8,6 @@ import CoreBluetooth
 import Foundation
 import Shared
 
-/// World is the BLE **central**: it scans for Rod's advertised GATT service, connects, subscribes
-/// to Rod's state/event characteristics, and writes commands back — mirroring the previous
-/// MultipeerConnectivity "host" role (the side that reacts to whichever peer shows up).
-///
-/// `@MainActor` for the same reason as Rod's `TransportClient`: the central manager is
-/// constructed with `queue: nil` (main queue), so isolating this class to `@MainActor` (matching
-/// `WorldViewModel`) makes that guarantee explicit and lets `send(_:)`'s mutable send-queue state
-/// be touched from both delegate callbacks and direct calls without a separate lock.
 @MainActor
 final class TransportHost: NSObject, TransportProtocol {
 
@@ -36,7 +27,6 @@ final class TransportHost: NSObject, TransportProtocol {
     private let reliableOutUUID = CBUUID(string: SessionConfiguration.bleReliableOutCharacteristicUUID)
     private let commandUUID = CBUUID(string: SessionConfiguration.bleCommandCharacteristicUUID)
 
-    /// How long a Rod has to go from "connecting" to actually sending data.
     private static let connectionTimeout: Duration = .seconds(8)
 
     private var centralManager: CBCentralManager!
@@ -60,13 +50,11 @@ final class TransportHost: NSObject, TransportProtocol {
 
     var isConnected: Bool { commandCharacteristic != nil }
 
-    /// The Rod this host last played with — `nil` means "not paired yet."
     var pairedDeviceName: String? { pairedDeviceStore.name }
     var hasPairedDevice: Bool { pairedDeviceStore.identifier != nil }
 
     var onMessage: ((NetworkMessage) -> Void)?
     var onStateChange: ((ConnectionState) -> Void)?
-    /// The Rods the player has to pick from; empty whenever World can decide on its own.
     var onRodChoicesChange: (([NearbyRod]) -> Void)?
 
     override init() {
@@ -96,8 +84,6 @@ final class TransportHost: NSObject, TransportProtocol {
         onStateChange?(.disconnected)
     }
 
-    /// Drops the current Rod and lets the player pick from the ones nearby. Does not touch
-    /// `wantsToScan`, so if a session was already active it immediately starts looking.
     func forgetPairedDevice() {
         if let rodPeripheral {
             centralManager.cancelPeripheralConnection(rodPeripheral)
@@ -124,8 +110,7 @@ final class TransportHost: NSObject, TransportProtocol {
 
     // MARK: - Scanning / connection lifecycle
 
-    /// Always scans, even for a known Rod: a saved identifier may be stale, and connecting to it
-    /// blindly would wait on a phone that never answers while the real one advertises nearby.
+    /// Always scans: a saved identifier may be stale.
     private func startScanningIfPossible() {
         guard wantsToScan, centralManager.state == .poweredOn, rodPeripheral == nil else { return }
         stopScanning()
@@ -162,7 +147,6 @@ final class TransportHost: NSObject, TransportProtocol {
         }
     }
 
-    /// The Rod went out of range or is busy with another Mac.
     private func abandonConnectionAttempt() {
         guard let rodPeripheral else { return }
         #if DEBUG
@@ -174,8 +158,7 @@ final class TransportHost: NSObject, TransportProtocol {
         startScanningIfPossible()
     }
 
-    /// Called on the first message from a Rod. Only data proves the Rod accepted this Mac, so this
-    /// is what ends the connection attempt and saves the pairing.
+    /// Only received data proves the Rod accepted this Mac.
     private func confirmConnection(to peripheral: CBPeripheral) {
         guard connectionTimeoutTask != nil else { return }
         connectionTimeoutTask?.cancel()
@@ -204,9 +187,7 @@ final class TransportHost: NSObject, TransportProtocol {
         max(BLEFraming.headerSize + 1, peripheral.maximumWriteValueLength(for: .withResponse))
     }
 
-    /// Queues behind any send already in flight (writes complete one at a time, signaled by
-    /// `peripheral(_:didWriteValueFor:error:)`), so overlapping calls don't interleave chunks
-    /// from two different logical messages.
+    /// Queued, so chunks of two messages never mix.
     private func sendCommand(_ data: Data, to peripheral: CBPeripheral, characteristic: CBCharacteristic) async throws {
         let chunks = BLEFraming.chunks(for: data, maxChunkSize: chunkBudget(for: peripheral))
         try await withCheckedThrowingContinuation { continuation in
@@ -217,10 +198,6 @@ final class TransportHost: NSObject, TransportProtocol {
         }
     }
 
-    /// Sends exactly one chunk of the head-of-queue message, then waits for
-    /// `didWriteValueFor`/`error` to advance — unlike the peripheral side's notify/indicate
-    /// (bulk-drainable via a boolean return), central writes only signal completion one at a
-    /// time via that delegate callback.
     private func drainCommandQueue() {
         guard let rodPeripheral, let commandCharacteristic else {
             failAllQueuedSends(with: HostError.missingCharacteristic)
@@ -248,9 +225,7 @@ final class TransportHost: NSObject, TransportProtocol {
     }
 }
 
-// `@preconcurrency`: see the matching note on `TransportClient`'s `CBPeripheralManagerDelegate`
-// conformance — `CBCentralManager(delegate:queue:)` was constructed with `queue: nil` (main
-// queue), matching this class's `@MainActor` isolation in practice.
+// `@preconcurrency`: callbacks arrive on the main queue.
 extension TransportHost: @preconcurrency CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
@@ -262,7 +237,7 @@ extension TransportHost: @preconcurrency CBCentralManagerDelegate {
             if wantsToScan { onStateChange?(.searching) }
             startScanningIfPossible()
         case .poweredOff, .unauthorized, .unsupported:
-            // CoreBluetooth drops every peripheral here without calling `didDisconnectPeripheral`.
+            // CoreBluetooth doesn't call `didDisconnectPeripheral` here.
             stopScanning()
             tearDownConnection()
             onStateChange?(.failed)
@@ -303,19 +278,14 @@ extension TransportHost: @preconcurrency CBCentralManagerDelegate {
         #if DEBUG
         print("[HOST] Disconnected: \(peripheral.identifier)")
         #endif
-        // A late callback for a Rod World already let go of must not tear down its successor.
+        // Ignore late callbacks from a previous Rod.
         guard peripheral.identifier == rodPeripheral?.identifier else { return }
         tearDownConnection()
         onStateChange?(.disconnected)
-        // Scanning is restarted (never left permanently stopped here) so a peer that comes back
-        // into range reconnects automatically — matches the previous MPC behavior of leaving the
-        // browser/advertiser active continuously after the initial `connect()` call.
         startScanningIfPossible()
     }
 }
 
-// `@preconcurrency`: see the matching note on the `CBCentralManagerDelegate` conformance above —
-// `CBPeripheral`'s delegate callbacks also land on the central manager's queue (main, here).
 extension TransportHost: @preconcurrency CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
@@ -373,9 +343,6 @@ extension TransportHost: @preconcurrency CBPeripheralDelegate {
                 confirmConnection(to: peripheral)
                 onMessage?(message)
             } catch {
-                // Was a silent `try?` — a schema mismatch (e.g. only one of Rod/World rebuilt
-                // after a `RodState`/`NetworkMessage` field change) previously dropped every
-                // message with zero signal, reading as "connected but nothing ever happens."
                 #if DEBUG
                 print("[HOST] Failed to decode incoming message (\(messageData.count) bytes): \(error)")
                 #endif

@@ -7,7 +7,6 @@ import Foundation
 import RealityKit
 import simd
 
-/// Grazes, looks up now and then, and strolls to and fro along its path.
 @MainActor
 final class Deer: Animal {
     private enum Mood { case grazing, watching, walking }
@@ -37,12 +36,10 @@ final class Deer: Animal {
         remaining = 3 + 5 * start
         time = 10 * start
         head = body.part("head")
-        // The order a deer puts its feet down when it walks.
         legs = [("leg_hl", 0), ("leg_fl", 0.25), ("leg_hr", 0.5), ("leg_fr", 0.75)].compactMap { name, phase in
             body.part(name).map { ($0, phase) }
         }
         heading = AnimalBody.heading(along: slope)
-        // Side-on to the dock, which is how a deer is easiest to recognise.
         if Int(start * 10) % 2 == 1 { heading += .pi; direction = -1 }
     }
 
@@ -64,7 +61,6 @@ final class Deer: Animal {
         }
         if gait > 0.05 { heading.easeAngle(to: AnimalBody.heading(along: slope * direction), rate: 1.6 * gait, deltaTime: deltaTime) }
         body.position = ground
-        // Leans into the hill, less while it stands across the slope.
         let ahead = SIMD3<Float>(-sin(heading), 0, -cos(heading))
         body.face(heading: heading, climb: 0.6 * slope.y * simd_dot(slope, ahead))
 
@@ -90,7 +86,6 @@ final class Deer: Animal {
         glance = .random(in: -0.8...0.8)
     }
 
-    /// Index into the path and how far along to the next point.
     private var step: (index: Int, fraction: Float) {
         let position = min(max(travelled / length, 0), 1) * Float(path.count - 1)
         let index = min(Int(position), path.count - 2)
@@ -101,8 +96,6 @@ final class Deer: Animal {
     private var slope: SIMD3<Float> { simd_normalize(path[step.index + 1] - path[step.index]) }
 }
 
-/// Swims a lazy loop on the open water left of where the hook usually lands. The family shares one
-/// loop; `gap` is how many metres behind the leader this one swims.
 @MainActor
 final class Duck: Animal {
     private static let centre: SIMD3<Float> = [-6.4, 0, -17.5]
@@ -156,7 +149,6 @@ final class Duck: Animal {
         head?.bend(nod: 0.10 * sin(time * 2.4), turn: 0.5 * sin(time * 0.43) * sin(time * 0.31))
 
         if let call {
-            // Scolds a bobber that lands too close, though not over and over.
             if away != .zero, hurry < 0.1 { untilCall = min(untilCall, 0.3) }
             untilCall -= deltaTime
             if untilCall <= 0 {
@@ -174,7 +166,6 @@ final class Duck: Animal {
     }
 }
 
-/// Stands in the shallows, looks around, and every so often stabs at the water.
 @MainActor
 final class Heron: Animal {
     private let body: AnimalBody
@@ -189,7 +180,6 @@ final class Heron: Animal {
         spot = position
         head = body.part("head")
         body.position = position
-        // Side-on to the dock.
         body.face(heading: 1.25)
     }
 
@@ -202,7 +192,6 @@ final class Heron: Animal {
         }
         let before = strike
         strike = max(0, strike - deltaTime / 1.4)
-        // The moment the beak goes in.
         if before > 0.7, strike <= 0.7 {
             let target = SIMD3<Float>(spot.x - 0.8, 0, spot.z - 0.3)
             surroundings.water.stir(at: target, radius: 0.12, by: -0.03)
@@ -215,7 +204,6 @@ final class Heron: Animal {
     }
 }
 
-/// One bird of a loose flock that crosses the valley, then is gone for a while.
 @MainActor
 final class FlockBird: Animal {
     private static let span: Float = 80
@@ -228,13 +216,11 @@ final class FlockBird: Animal {
     private let rhythm: Float
     private let isLeader: Bool
     private var calledOnCrossing = -1
-    /// The first flock is already over the hills when the game opens.
     private var time: Float = 8
 
     init(body: AnimalBody, index: Int) {
         self.body = body
         wings = (body.part("wing_l"), body.part("wing_r"))
-        // A ragged V: the leader in front, the others behind it on alternating sides.
         let row = Float((index + 1) / 2), side: Float = index % 2 == 0 ? 1 : -1
         place = [-2.3 * row - 0.5 * side, 0.35 * row * side, 1.9 * row * side]
         rhythm = 1 + 0.13 * sin(Float(index) * 2.7)
@@ -250,13 +236,11 @@ final class FlockBird: Animal {
         guard body.isVisible else { return }
         let height: Float = 23 + 0.04 * along + place.y + 0.5 * sin(time * 0.6 + place.z)
         body.position = [direction * (along + place.x), height, -78 + place.z]
-        // One recording holds the whole flock, so only the leader sets it off.
         if isLeader, along > -30, calledOnCrossing != crossing {
             calledOnCrossing = crossing
             surroundings.call(.flock, body.position)
         }
         body.face(heading: direction > 0 ? -.pi / 2 : .pi / 2, climb: 0.05, bank: 0.08 * sin(time * 0.7))
-        // A few beats, then a glide.
         let beating: Float = max(0, min(1, 0.5 + 1.6 * sin(time * 0.9 * rhythm + place.z)))
         let beat: Float = 0.12 + (0.62 * sin(time * 11 * rhythm + place.x) - 0.05) * beating
         wings.left?.bend(nod: 0, roll: beat)
@@ -264,7 +248,6 @@ final class FlockBird: Animal {
     }
 }
 
-/// Flutters around one spot near the dock.
 @MainActor
 final class Butterfly: Animal {
     private let body: AnimalBody

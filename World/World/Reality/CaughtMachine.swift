@@ -6,14 +6,11 @@
 import RealityKit
 import simd
 
-/// The hidden catch (see `MachineCatch`): a home-made audio-visual machine that is still switched on.
-/// It hangs by its handle with the screen towards the player, and its cables trail behind.
 @MainActor
 final class CaughtMachine: Catchable {
     let entity: Entity
     let authoredLength: Float = 0.97
 
-    /// Turns the Z-up model upright; the importer puts it on the entity itself.
     private let upright: simd_quatf
     private let cables: [(entity: Entity, rest: simd_quatf)]
     private var motion = CatchMotion.thrashing
@@ -49,11 +46,9 @@ final class CaughtMachine: Catchable {
         switch motion {
         case .swimming:
             turn = simd_quatf(angle: 0.32 * sin(time * 0.8), axis: [0, 1, 0])
-            // Leaning back, so the screen shines up at the player.
             entity.orientation = turn * simd_quatf(angle: -0.65, axis: [1, 0, 0]) * upright
             trail = 0.95
         case .thrashing:
-            // On average towards the camera, which ends up to the left of it.
             turn = simd_quatf(angle: -0.18 + 0.28 * sin(time * 0.8), axis: [0, 1, 0])
             entity.orientation = simd_quatf(from: [0, 1, 0], to: facing) * turn * upright
             trail = 0

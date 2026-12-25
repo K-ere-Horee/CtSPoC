@@ -1,13 +1,11 @@
 //
 //  SpatialState.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 16/07/26.
 //
 
 import Foundation
 
-/// Relative position reported by Nearby Interaction.
 public struct SpatialState: Codable, Sendable, Equatable {
 
     public let distance: Float?

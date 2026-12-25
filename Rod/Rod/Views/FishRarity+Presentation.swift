@@ -2,10 +2,6 @@
 //  FishRarity+Presentation.swift
 //  Rod
 //
-//  SwiftUI presentation for `FishRarity`. `Color` is UI-framework state and
-//  must stay out of Shared (AGENTS.md), so the rarity -> color mapping is a
-//  Rod-local extension.
-//
 
 import Shared
 import SwiftUI

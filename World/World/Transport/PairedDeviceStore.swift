@@ -1,17 +1,12 @@
 //
 //  PairedDeviceStore.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 20/07/26.
 //
 
 import Foundation
 import Shared
 
-/// Remembers the Rod World last played with, across app launches, so it reconnects to that one
-/// rather than whichever Rod is discovered first — several Rods and Worlds can be in Bluetooth
-/// range of each other in the same room. Saved on every successful connection, since the same
-/// phone can come back under a new identifier.
 final class PairedDeviceStore {
 
     private static let identifierKey = "world.pairedRodIdentifier"
@@ -32,7 +27,6 @@ final class PairedDeviceStore {
     }
 
     func save(identifier: UUID, name: String?) {
-        // The same Rod found before its advertised name arrived; the name already known still holds.
         let isUnnamed = identifier == self.identifier && !RodName.isUnique(name)
         let name = isUnnamed ? self.name ?? name : name
         self.identifier = identifier

@@ -1,23 +1,14 @@
 //
 //  ResultView.swift
 //  World
-//
 //  Created by Calzy Akmal Indyramdhani on 19/07/26.
 //
 
 import Shared
 import SwiftUI
 
-/// Shown when `WorldViewModel.hookPhase == .result`, once the catch cutscene is over. Stays until the
-/// player presses "Start Casting" on Rod, which dismisses it and arms the next attempt (ADR-061), or
-/// "End Fishing" (ADR-038). Nothing here is a button; the last line says what to press.
-///
-/// The catch itself is the picture: it keeps hanging on the line on the right (`HookedFishScene.camera`
-/// makes room for this column), so there is no scrim and no card over it. The column on the left uses
-/// the Main Menu's own treatment: cream Fredoka on a gradient of deeper water.
 struct ResultView: View {
     let result: FishCatchResult
-    /// Where the player stands with this species. `nil` for a catch that isn't in the fish log.
     let progress: SpeciesProgressEntry?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -35,7 +26,6 @@ struct ResultView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: isCompact ? 120 : 190)
-                    // Optical alignment: the drawing has empty margins of its own.
                     .padding(.leading, isCompact ? -8 : -12)
                     .accessibilityHidden(true)
 
@@ -72,7 +62,6 @@ struct ResultView: View {
         }
         .background(alignment: .leading) { deeperWater }
         .onAppear {
-            // Comes in from its own edge while the camera is still sliding the fish the other way.
             withAnimation(.easeOut(duration: 0.4)) { isShown = true }
         }
     }

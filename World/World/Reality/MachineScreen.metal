@@ -2,10 +2,6 @@
 //  MachineScreen.metal
 //  World
 //
-//  The picture on the hidden catch's screen: a wire mesh rolling like the lake, with the code that
-//  "plays" it typed over the top. `custom` holds the lettering from `machine_art.py` in the asset repo:
-//  code (r), the number (g), a soft halo around both (b).
-//
 
 #include <RealityKit/RealityKit.h>
 #include <metal_stdlib>
@@ -25,7 +21,6 @@ inline float meshHeight(float2 p, float t)
          + 0.07 * sin(p.y * 6.1 + t * 2.4);
 }
 
-/// Brightness of the mesh along one line of sight. Nearer waves hide the ones behind them.
 inline float wireMesh(float2 screen, float t)
 {
     float3 eye = float3(0.0, 1.35, 0.0);
@@ -56,14 +51,12 @@ void machineScreenShader(realitykit::surface_parameters params)
     float2 uv = params.geometry().uv0();
     float t = params.uniforms().time();
 
-    // Water got in: now and then a few lines of the picture slip sideways.
     float row = floor(uv.y * 34.0);
     float slip = step(0.93, noise(float2(row, floor(t * 11.0)))) * step(0.55, noise(float2(floor(t * 2.3), 3.0)));
     uv.x += slip * 0.09 * (noise(float2(row, t)) - 0.5);
 
     float mesh = wireMesh(uv * 2.0 - 1.0, t);
     half3 letters = params.textures().custom().sample(lettering, float2(uv.x, 1.0 - uv.y)).rgb;
-    // The code types itself out, waits, and starts over.
     float typed = saturate(fract(t / 9.0) * 2.4);
     half code = letters.r * half(step(uv.x, typed * 1.02));
 

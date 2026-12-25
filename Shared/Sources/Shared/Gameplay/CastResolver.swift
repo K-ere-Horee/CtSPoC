@@ -1,7 +1,6 @@
 //
 //  CastResolver.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 17/07/26.
 //
 
@@ -32,13 +31,6 @@ public struct CastVector3: Codable, Sendable, Equatable {
 public struct CastSnapshot: Codable, Sendable, Equatable {
     public let orientation: RodOrientation
     public let timestamp: TimeInterval
-    /// Seconds the pose was held in the backswing/charging zone (since "Start Casting" armed and
-    /// the pose first classified as a cast attempt) before this release — fed through
-    /// `CastConfig.oscillationPeriod`'s timing-meter curve (ADR-057) to become power. Not a
-    /// monotonic charge: the resulting power rises and falls continuously for as long as the
-    /// backswing is held, so releasing at a different instant gives a different power even for the
-    /// same total hold time. The flick always triggers the release; it never scales the result
-    /// (ADR-056).
     public let backswingHoldDuration: TimeInterval
 
     public init(
@@ -55,10 +47,7 @@ public struct CastSnapshot: Codable, Sendable, Equatable {
 public struct CastConfig: Codable, Sendable, Equatable {
     public var minimumLaunchAngle: Float
     public var maximumLaunchAngle: Float
-    /// Seconds for one full oscillation of the timing meter (0 -> 1 -> 0), continuously repeating
-    /// for as long as the backswing is held (ADR-057) — "meteran naik turun perlahan," a classic
-    /// timing-minigame curve rather than a charge-and-cap ramp. The flick locks in whatever power
-    /// the meter reads at that exact instant.
+    /// Seconds for the meter to go 0 -> 1 -> 0.
     public var oscillationPeriod: TimeInterval
 
     public init(
@@ -111,7 +100,6 @@ public struct CastMeterConfig: Codable, Sendable, Equatable {
     }
 }
 
-/// Converts an immutable motion snapshot into gameplay-ready cast values.
 public struct CastResolver: Sendable {
     public let config: CastConfig
 
@@ -123,10 +111,6 @@ public struct CastResolver: Sendable {
         let heading = Float(snapshot.orientation.heading)
         let horizontal = CastVector3(x: -sin(heading), y: 0, z: -cos(heading))
 
-        // Timing-meter curve (ADR-057): power oscillates continuously between 0 and 1 for as long
-        // as the backswing is held, instead of ramping up and capping. `(1 - cos(t)) / 2` starts at
-        // 0, peaks at 1 halfway through `oscillationPeriod`, returns to 0 at the full period, and
-        // repeats — the flick (never this formula) decides when to lock in whatever it reads.
         let period = max(config.oscillationPeriod, 0.001)
         let phase = snapshot.backswingHoldDuration * 2 * Double.pi / period
         let normalizedPower = Float((1 - cos(phase)) / 2)

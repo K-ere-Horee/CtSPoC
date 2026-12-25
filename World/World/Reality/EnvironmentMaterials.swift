@@ -7,7 +7,6 @@ import Foundation
 import Metal
 import RealityKit
 
-/// The app's compiled Metal library, shared by every custom material in the scene.
 enum ShaderLibrary {
     enum LoadError: Error { case unavailable }
 
@@ -19,7 +18,6 @@ enum ShaderLibrary {
     }
 }
 
-/// What the foliage shader needs to know about a plant. Only trees have an inside that is in shade.
 enum PlantKind {
     case groundCover, conifer, broadleaf, floating
 
@@ -34,13 +32,10 @@ enum BundledTexture {
     }
 }
 
-/// Swaps the imported PBR materials of plants, rocks and terrain for the shaders in
-/// `EnvironmentShader.metal`, keeping each asset's own base-colour texture.
 @MainActor
 enum EnvironmentMaterials {
 
-    /// `sway` is in metres per metre of height. Unlit on purpose: the shader does its own cheap sun and
-    /// sky, because full lighting on overlapping leaf cards doubled the frame time.
+    /// Unlit on purpose: full lighting doubled the frame time.
     static func applyFoliage(to entity: Entity, sway: Float, kind: PlantKind) {
         replace(in: entity) { source, library in
             var material = try CustomMaterial(
@@ -73,7 +68,7 @@ enum EnvironmentMaterials {
         }
     }
 
-    /// The dome is emissive, and tone mapping pulls its whites down to grey at the default intensity.
+    /// Tone mapping greys the dome's whites otherwise.
     static func brightenSky(_ entity: Entity) {
         entity.forEachModel { model in
             model.materials = model.materials.map { material in
@@ -84,8 +79,6 @@ enum EnvironmentMaterials {
         }
     }
 
-    /// A material that cannot be converted is left as imported, so a shader problem degrades the
-    /// look instead of removing the object.
     private static func replace(
         in entity: Entity,
         with convert: (PhysicallyBasedMaterial, MTLLibrary) throws -> CustomMaterial
@@ -101,7 +94,6 @@ enum EnvironmentMaterials {
 }
 
 extension Entity {
-    /// Visits every mesh below this entity; edits to the component are written back.
     func forEachModel(_ edit: (inout ModelComponent) -> Void) {
         if var model = components[ModelComponent.self] {
             edit(&model)
@@ -110,7 +102,6 @@ extension Entity {
         for child in children { child.forEachModel(edit) }
     }
 
-    /// Visits every entity that has a mesh, without changing it.
     func forEachModelEntity(_ visit: (Entity, ModelComponent) -> Void) {
         if let model = components[ModelComponent.self] { visit(self, model) }
         for child in children { child.forEachModelEntity(visit) }

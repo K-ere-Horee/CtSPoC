@@ -2,14 +2,6 @@
 //  FishPreviewView.swift
 //  Rod
 //
-//  Standalone "spawn this fish in AR and read about it" screen (ADR-127).
-//  Reachable from ContentView's secondary toolbar icon, entirely outside the
-//  live Connect->Cast->Catch loop (no active connection/calibration
-//  needed) — but scoped to only species actually caught (ADR-128), read
-//  from `CaughtSpeciesStore`. A collection/album screen, not a species
-//  browser. Presented via `.fullScreenCover`, so dismissal uses
-//  `@Environment(\.dismiss)` rather than a passed-in closure.
-//
 import RealityKit
 import Shared
 import SwiftUI
@@ -84,9 +76,6 @@ struct FishPreviewView: View {
         .onDisappear { viewModel.reset() }
     }
 
-    /// Shown when `CaughtSpeciesStore` has nothing yet (ADR-128) — a fresh install, or simply no
-    /// catch has synced over from World yet. No AR session is started in this state at all: no
-    /// point requesting camera access before there's anything to place.
     private var emptyState: some View {
         VStack(spacing: 12) {
             Image(systemName: "fish")
@@ -114,9 +103,6 @@ struct FishPreviewView: View {
     }
 
     #if DEBUG
-    /// Temporary on-device orientation tuning tool — see the doc comment on
-    /// `FishPreviewViewModel.debugRotationDegrees`. Not meant to ship
-    /// long-term; remove once the correct baked-in rotation is confirmed.
     private var debugRotationPanel: some View {
         VStack(spacing: 6) {
             Text("Debug rotation (x, y, z): \(Int(viewModel.debugRotationDegrees.x))°, \(Int(viewModel.debugRotationDegrees.y))°, \(Int(viewModel.debugRotationDegrees.z))°")

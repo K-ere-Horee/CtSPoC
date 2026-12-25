@@ -6,11 +6,9 @@
 import RealityKit
 import simd
 
-/// What an animal can be heard doing.
 enum WildlifeCall {
     case quack, peep, flock, splash
 
-    /// Distance in metres up to which the call is at full volume.
     var reach: Float {
         switch self {
         case .quack, .peep: 12
@@ -20,14 +18,10 @@ enum WildlifeCall {
     }
 }
 
-/// The animals around the lake: deer on the slopes, a family of ducks, a heron, birds and butterflies.
-/// They only add life. Nothing here affects the fishing, and an asset that fails to load is left out.
 @MainActor
 final class Wildlife {
     private var animals: [any Animal] = []
 
-    /// Called when an animal makes a sound: which one, how far left (-1) or right (1) of the listener
-    /// it is, and how near (0...1).
     var onCall: ((WildlifeCall, _ pan: Float, _ nearness: Float) -> Void)?
 
     func load(into root: Entity) async {
@@ -40,8 +34,6 @@ final class Wildlife {
                 animals.append(Heron(body: body, position: layout.heron))
             }
         }
-        // The drake leads, the hen follows, and the ducklings paddle after her in a row.
-        // It's the hen that quacks; a drake is nearly silent.
         let family: [(asset: String, scale: Float, gap: Float, call: WildlifeCall?)] = [
             ("animal_duck_01", 1.15, 0, nil), ("animal_duck_02", 1.10, 1.0, .quack),
             ("animal_duckling_01", 1.15, 1.75, .peep), ("animal_duckling_01", 1.05, 2.15, nil),
@@ -63,8 +55,6 @@ final class Wildlife {
         }
     }
 
-    /// `hook` is where the bobber is while it's out, so the ducks can keep clear of it. `listener` is
-    /// the camera.
     func update(deltaTime: Float, hook: SIMD3<Float>?, listener: Entity?, water: WaterEffects) {
         let surroundings = Surroundings(hook: hook, water: water) { [onCall] call, position in
             guard let onCall, let listener else { return }
@@ -75,7 +65,6 @@ final class Wildlife {
         for animal in animals { animal.update(deltaTime: deltaTime, surroundings) }
     }
 
-    /// A fish bursting out of the water: everything that is grazing looks up.
     func startle() {
         for animal in animals { animal.startle() }
     }
@@ -85,7 +74,6 @@ final class Wildlife {
 struct Surroundings {
     let hook: SIMD3<Float>?
     let water: WaterEffects
-    /// Makes a sound at a place in the world.
     let call: (WildlifeCall, SIMD3<Float>) -> Void
 }
 
@@ -99,8 +87,7 @@ extension Animal {
     func startle() {}
 }
 
-/// An animal asset placed in the scene. Its moving parts are separate entities whose origins are the
-/// joints, so turning one bends the animal there. The parts are authored Z-up, facing +Y.
+/// Parts are Z-up, facing +Y, with origins at the joints.
 @MainActor
 struct AnimalBody {
     private let place = Entity()
@@ -126,7 +113,7 @@ struct AnimalBody {
         nonmutating set { place.isEnabled = newValue }
     }
 
-    /// `heading` turns left from facing away from the dock (-Z); `climb` lifts the nose, `bank` rolls.
+    /// `heading` 0 faces away from the dock.
     func face(heading: Float, climb: Float = 0, bank: Float = 0) {
         let level = simd_quatf(angle: heading, axis: [0, 1, 0])
         let tilt = simd_quatf(angle: climb, axis: [1, 0, 0]) * simd_quatf(angle: bank, axis: [0, 0, 1])
@@ -139,7 +126,6 @@ struct AnimalBody {
 }
 
 extension Entity {
-    /// Bends an animal's part at its joint: `nod` lifts, `turn` looks left, `roll` tips sideways.
     func bend(nod: Float, turn: Float = 0, roll: Float = 0) {
         let look = simd_quatf(angle: turn, axis: [0, 0, 1])
         let tip = simd_quatf(angle: nod, axis: [1, 0, 0]) * simd_quatf(angle: roll, axis: [0, 1, 0])
@@ -148,12 +134,10 @@ extension Entity {
 }
 
 extension Float {
-    /// Moves towards `target`, covering most of the way in about `1 / rate` seconds.
     mutating func ease(to target: Float, rate: Float, deltaTime: Float) {
         self += (target - self) * (1 - exp(-rate * deltaTime))
     }
 
-    /// The same for an angle, going the short way round.
     mutating func easeAngle(to target: Float, rate: Float, deltaTime: Float) {
         let difference = (target - self).remainder(dividingBy: 2 * .pi)
         ease(to: self + difference, rate: rate, deltaTime: deltaTime)

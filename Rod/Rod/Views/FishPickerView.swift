@@ -2,8 +2,6 @@
 //  FishPickerView.swift
 //  Rod
 //
-//  Horizontal species picker strip for the AR fish preview screen.
-//
 
 import Shared
 import SwiftUI

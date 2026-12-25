@@ -7,18 +7,14 @@ import Foundation
 import RealityKit
 import simd
 
-/// One placed copy of a scenery asset. The list is generated in the asset repo
-/// (`FishAssets/Environment/Tools/atlases.py`) from the same height function as the terrain mesh, so
-/// every instance sits on the ground and its shadow is already painted there. Edit the generator, not
-/// the JSON.
+/// Generated in the asset repo (`atlases.py`).
 struct EnvironmentInstance: Decodable {
     let asset: String
     let position: SIMD3<Float>
     let yaw: Float
     let scale: Float
-    /// Height relative to width. There are only three tree models, so each tree gets its own.
     let stretch: Float?
-    /// Tilt in radians: trees lean a little, fence sections follow the slope.
+    /// Radians.
     let lean: Float?
 
     var transform: simd_float4x4 {
@@ -27,13 +23,10 @@ struct EnvironmentInstance: Decodable {
     }
 }
 
-/// Where the animals live, from the same generator: it knows the ground height and which spots can be
-/// seen from the dock.
 struct WildlifeLayout: Decodable {
     struct Deer: Decodable {
         let asset: String
         let scale: Float
-        /// Points on the ground, about 25 cm apart.
         let path: [SIMD3<Float>]
     }
 

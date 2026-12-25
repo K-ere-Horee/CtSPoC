@@ -1,7 +1,6 @@
 //
 //  MotionProfile.swift
 //  Shared
-//
 //  Created by Calzy Akmal Indyramdhani on 15/07/26.
 //
 
@@ -51,7 +50,6 @@ public struct RodOrientation: Codable, Sendable, Equatable {
     }
 }
 
-/// A pure orientation captured from CoreMotion.
 public struct MotionPose: Codable, Sendable, Equatable {
     public let pitch: Double
     public let roll: Double
@@ -72,8 +70,7 @@ extension MotionPose {
         return sqrt((pitch * pitch) + (roll * roll) + (yaw * yaw))
     }
 
-    /// Averages directions rather than raw numbers, so samples on both sides of ±180° don't
-    /// average out to 0°.
+    /// Averages directions, so ±180° doesn't become 0°.
     static func mean(of poses: [MotionPose]) -> MotionPose {
         func mean(_ angle: KeyPath<MotionPose, Double>) -> Double {
             atan2(
@@ -92,7 +89,6 @@ extension MotionPose {
     }
 }
 
-/// Backward-compatible name for existing Rod state and UI code.
 public typealias RodMotionPose = MotionPose
 
 public struct MotionProfile: Codable, Sendable, Equatable {

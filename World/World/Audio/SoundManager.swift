@@ -2,9 +2,6 @@
 //  SoundManager.swift
 //  World
 //
-//  Low-level SFX playback. Mirrors Rod's HapticManager (Rod/Rod/Haptics/HapticManager.swift):
-//  one preloaded player per primitive, no gameplay knowledge — see ADR-040.
-//
 
 import AVFoundation
 
@@ -17,9 +14,7 @@ final class SoundManager {
         case ambience
     }
 
-    /// rawValue matches the bundled resource's filename (without extension) under
-    /// `World/World/Assets/SFX/` — both Xcode projects auto-bundle anything placed inside the
-    /// synchronized `World/World/` root group, so no pbxproj resource entries are needed.
+    /// Raw values are file names in `Assets/SFX/`.
     enum Sound: String, CaseIterable {
         case uiClick = "ui_click"
         case castThrow = "cast_throw"
@@ -28,15 +23,8 @@ final class SoundManager {
         case fishBite = "fish_bite"
         case reelLoop = "reel_loop"
         case catchSplash = "catch_splash"
-        /// Loops while `WorldViewModel.screen == .playing` (ADR-084/amendment) — gameplay's
-        /// continuous background bed, alongside `reelFight` during an actual fight. See
-        /// `FishingSounds.updateAmbienceLoop(active:)`.
-        /// The daytime part of `ambience_lake.mp3`; that recording opens with two minutes of night
-        /// crickets, which don't belong on a sunny lake.
         case ambienceLake = "ambience_shore"
-        /// Leaves, lapping water and songbirds, looping together with `ambienceLake`.
         case ambienceMeadow = "ambience_meadow"
-        /// Calls of the animals around the lake, see `FishingSounds.wildlifeCalled(_:pan:nearness:)`.
         case duckQuack1 = "duck_quack_1"
         case duckQuack2 = "duck_quack_2"
         case duckQuack3 = "duck_quack_3"
@@ -45,19 +33,9 @@ final class SoundManager {
         case ducklingPeep3 = "duckling_peep_3"
         case flockCall = "flock_call"
         case heronSplash = "heron_splash"
-        /// The hidden catch coming out of the water, still switched on. Noise, not music.
         case machineStatic = "machine_static"
-        /// Loops while `WorldViewModel.screen` is `.mainMenu`/`.onboarding` (ADR-084) — the menu's
-        /// own ambient loop, replacing `ambienceLake` there specifically (menu and gameplay each
-        /// have exactly one base ambience, never both, never neither). See
-        /// `FishingSounds.updateIdleLoop(active:)`.
         case idle = "idle"
-        /// Loops while a fish is actually hooked (`HookPhase.fishOnHook`/`.reeling`), fading out
-        /// (not cutting instantly) once the fight ends — see
-        /// `FishingSounds.updateReelFightLoop(active:)`.
         case reelFight = "reel_fight"
-        /// One-shot, alongside (not replacing) `catchSplash`, the moment a fish is landed — see
-        /// `FishingSounds.handle(_:)`'s `.catchFish` case.
         case fishCatched = "fish_catched"
 
         var category: Category {
@@ -83,8 +61,6 @@ final class SoundManager {
             case .heronSplash: return 0.25
             case .fishInterestedLoop, .reelLoop: return 0.5
             case .idle, .reelFight: return 0.3
-            // ADR-120: cut 50% from the shared 0.85 default per direct request ("kurangi volume
-            // catch_splash by 50%").
             case .catchSplash: return 0.425
             default: return 0.85
             }
@@ -125,16 +101,6 @@ final class SoundManager {
         sound.defaultVolume * (categoryVolumeMultipliers[sound.category] ?? 1)
     }
 
-    /// Plays a one-shot from the start, retriggering it if it's already mid-playback — sufficient
-    /// here since no one-shot in the gameplay mapping needs true overlapping instances (see
-    /// ADR-040).
-    ///
-    /// `volumeOverride`, when set, replaces the normal `effectiveVolume(for:)` computation outright
-    /// (category multiplier included) for this one playback — used by the catch cutscene (ADR-122)
-    /// to duck `catchSplash` below its own `defaultVolume` without adding a second persistent
-    /// per-sound volume knob.
-    ///
-    /// `pan` runs from -1 (left) to 1 (right).
     func play(_ sound: Sound, volumeOverride: Float? = nil, pan: Float = 0) {
         guard let player = players[sound] else { return }
         player.numberOfLoops = 0
@@ -144,22 +110,16 @@ final class SoundManager {
         player.play()
     }
 
-    /// Idempotent — calling this while the loop is already playing is a no-op.
     func startLoop(_ sound: Sound) {
         guard let player = players[sound] else { return }
         guard !player.isPlaying else { return }
         player.numberOfLoops = -1
         player.volume = effectiveVolume(for: sound)
-        // Every catch stops the ambience. Coming back at a random point keeps the same bird from
-        // singing after each fish.
+        // Random start, so the same bird doesn't sing after every catch.
         if sound.category == .ambience { player.currentTime = .random(in: 0..<max(player.duration, 1)) }
         player.play()
     }
 
-    /// `fadeDuration` (seconds) > 0 ramps the volume down smoothly before actually stopping,
-    /// instead of cutting the loop instantly — used for `reelFight`, which should fade out rather
-    /// than abruptly cut off the instant a fight ends. The player's volume is restored to its
-    /// normal effective volume once stopped, so the next `startLoop` isn't silently silent.
     func stopLoop(_ sound: Sound, fadeDuration: TimeInterval = 0) {
         guard let player = players[sound], player.isPlaying else { return }
         guard fadeDuration > 0 else {
